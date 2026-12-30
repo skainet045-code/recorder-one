@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity() {
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
         callLogPermissionGranted = hasPermission(Manifest.permission.READ_CALL_LOG)
+        updateCallScreeningRoleState()
         refreshCallHistory()
         if (permissionGranted) startCallStateMonitoring()
     }
