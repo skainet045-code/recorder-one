@@ -20,6 +20,18 @@ class CallerScreeningService : CallScreeningService() {
             "INCOMING"
         }
 
+        // Incoming calls must be answered by the screening service within five seconds.
+        // Allow them immediately, before doing any contact lookup or local storage work.
+        if (direction == "INCOMING") {
+            val response = CallResponse.Builder()
+                .setDisallowCall(false)
+                .setRejectCall(false)
+                .setSkipCallLog(false)
+                .setSkipNotification(false)
+                .build()
+            respondToCall(details, response)
+        }
+
         if (direction.isNotBlank()) {
             val handle: Uri? = details.handle
             val number = if (handle?.scheme == "tel") handle.schemeSpecificPart else ""
@@ -37,9 +49,12 @@ class CallerScreeningService : CallScreeningService() {
             val savedNumber = number.ifBlank {
                 if (reuseRecentMarker) prefs.getString("pending_number", "") ?: "" else ""
             }
-            val contactName = lookupContactName(savedNumber)
-                ?: if (reuseRecentMarker) prefs.getString("pending_name", "") else ""
-                ?: ""
+            val previousName = if (reuseRecentMarker) {
+                prefs.getString("pending_name", "") ?: ""
+            } else {
+                ""
+            }
+            val contactName = lookupContactName(savedNumber) ?: previousName
             val label = if (direction == "INCOMING") "Входящий · звонит" else "Исходящий · вызов"
 
             prefs.edit()
@@ -60,16 +75,6 @@ class CallerScreeningService : CallScreeningService() {
                 put("durationSeconds", 0)
                 put("type", label)
             })
-
-            if (direction == "INCOMING") {
-                val response = CallResponse.Builder()
-                    .setDisallowCall(false)
-                    .setRejectCall(false)
-                    .setSkipCallLog(false)
-                    .setSkipNotification(false)
-                    .build()
-                respondToCall(details, response)
-            }
         }
     }
 
