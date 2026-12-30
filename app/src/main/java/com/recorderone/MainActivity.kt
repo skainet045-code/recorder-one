@@ -3,7 +3,6 @@ package com.recorderone
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.provider.CallLog
 import android.app.role.RoleManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
@@ -39,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
-import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -49,18 +47,16 @@ data class CallEntry(val title: String, val details: String)
 class MainActivity : ComponentActivity() {
     private var permissionGranted by mutableStateOf(false)
     private var contactsPermissionGranted by mutableStateOf(false)
-    private var callLogPermissionGranted by mutableStateOf(false)
     private var callScreeningRoleHeld by mutableStateOf(false)
     private var callStatus by mutableStateOf("Ожидание телефонного события")
     private var callHistory by mutableStateOf(emptyList<CallEntry>())
-    private var systemCallLogAvailable by mutableStateOf(false)
     private lateinit var telephonyManager: TelephonyManager
 
     private val phoneStateListener = object : PhoneStateListener() {
         override fun onCallStateChanged(state: Int, phoneNumber: String?) {
             callStatus = when (state) {
                 TelephonyManager.CALL_STATE_RINGING -> "Входящий вызов: телефон звонит"
-                TelephonyManager.CALL_STATE_OFFHOOK -> "Вызов активен"
+                TelephonyManager.CALL_STATE_OFFHOOK -> "Вызов выполняется или активен"
                 TelephonyManager.CALL_STATE_IDLE -> "Телефон свободен"
                 else -> "Состояние вызова изменилось"
             }
@@ -84,18 +80,11 @@ class MainActivity : ComponentActivity() {
             refreshCallHistory()
         }
 
-    private val callLogPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            callLogPermissionGranted = granted
-            refreshCallHistory()
-        }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         telephonyManager = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
-        callLogPermissionGranted = hasPermission(Manifest.permission.READ_CALL_LOG)
         updateCallScreeningRoleState()
         refreshCallHistory()
 
@@ -108,21 +97,15 @@ class MainActivity : ComponentActivity() {
                     RecorderHome(
                         permissionGranted = permissionGranted,
                         contactsPermissionGranted = contactsPermissionGranted,
-                        callLogPermissionGranted = callLogPermissionGranted,
                         callScreeningRoleHeld = callScreeningRoleHeld,
-                        showCallLogPermissionOption = android.os.Build.VERSION.SDK_INT < 29,
                         callStatus = callStatus,
                         callHistory = callHistory,
-                        systemCallLogAvailable = systemCallLogAvailable,
                         onEnableCallScreeningRole = { requestCallScreeningRole() },
                         onRequestPhonePermission = {
                             phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
                         },
                         onRequestContactsPermission = {
                             contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-                        },
-                        onRequestCallLogPermission = {
-                            callLogPermissionLauncher.launch(Manifest.permission.READ_CALL_LOG)
                         }
                     )
                 }
@@ -154,87 +137,12 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
-        callLogPermissionGranted = hasPermission(Manifest.permission.READ_CALL_LOG)
         updateCallScreeningRoleState()
         refreshCallHistory()
         if (permissionGranted) startCallStateMonitoring()
     }
 
-    // Reconcile the app journal with Android's own call log whenever the app opens.
-    // This is a fallback for devices that do not deliver PHONE_STATE broadcasts
-    // reliably to background receivers.
-    private fun syncSystemCallLog(): Boolean {
-        if (!hasPermission(Manifest.permission.READ_CALL_LOG)) return false
-        return try {
-            // Android/Samsung call log is the single source of truth.
-            // Do not mix provisional PHONE_STATE guesses into displayed history.
-            val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
-            val systemEntries = mutableListOf<JSONObject>()
-            val columns = arrayOf(
-                CallLog.Calls.NUMBER,
-                CallLog.Calls.CACHED_NAME,
-                CallLog.Calls.DATE,
-                CallLog.Calls.DURATION,
-                CallLog.Calls.TYPE,
-                CallLog.Calls._ID
-            )
-            val queried = contentResolver.query(
-                CallLog.Calls.CONTENT_URI,
-                columns,
-                null,
-                null,
-                CallLog.Calls.DATE + " DESC"
-            ) ?: return false
-            queried.use { cursor ->
-                val numberIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.NUMBER)
-                val nameIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.CACHED_NAME)
-                val dateIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.DATE)
-                val durationIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.DURATION)
-                val typeIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.TYPE)
-                val idIndex = cursor.getColumnIndexOrThrow(CallLog.Calls._ID)
-                var count = 0
-                while (cursor.moveToNext() && count < 100) {
-                    val number = cursor.getString(numberIndex) ?: ""
-                    val name = cursor.getString(nameIndex) ?: ""
-                    val timestamp = cursor.getLong(dateIndex)
-                    val duration = cursor.getLong(durationIndex)
-                    val systemType = cursor.getInt(typeIndex)
-                    val systemCallId = cursor.getLong(idIndex)
-                    val label = when (systemType) {
-                        CallLog.Calls.INCOMING_TYPE -> "Завершён"
-                        CallLog.Calls.MISSED_TYPE -> "Пропущен"
-                        CallLog.Calls.OUTGOING_TYPE -> "Исходящий"
-                        CallLog.Calls.REJECTED_TYPE -> "Отклонён"
-                        CallLog.Calls.BLOCKED_TYPE -> "Заблокирован"
-                        else -> null
-                    } ?: continue
-                    systemEntries.add(JSONObject().apply {
-                        put("number", number)
-                        put("name", name)
-                        put("timestamp", timestamp)
-                        put("durationSeconds", duration)
-                        put("type", label)
-                        put("systemCallId", systemCallId)
-                    })
-                    count++
-                }
-            }
-            systemEntries.sortByDescending { it.optLong("timestamp") }
-            val result = JSONArray()
-            for (entry in systemEntries.take(100)) result.put(entry)
-            prefs.edit().putString("call_history", result.toString()).apply()
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     private fun refreshCallHistory() {
-        systemCallLogAvailable = syncSystemCallLog()
-        if (!systemCallLogAvailable) {
-            callHistory = emptyList()
-            return
-        }
         val raw = getSharedPreferences("recorder_one", MODE_PRIVATE)
             .getString("call_history", "[]") ?: "[]"
         val result = mutableListOf<CallEntry>()
@@ -248,10 +156,18 @@ class MainActivity : ComponentActivity() {
                 val time = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
                     .format(Date(item.optLong("timestamp")))
                 val duration = item.optLong("durationSeconds")
-                val durationText = if (duration > 0) "%d:%02d".format(duration / 60, duration % 60)
-                    else "без ответа"
                 val type = item.optString("type", "Звонок")
-                result.add(CallEntry(title, "$type · $time · $durationText"))
+                val durationText = if (duration > 0L) {
+                    "%d:%02d".format(duration / 60, duration % 60)
+                } else {
+                    when (type) {
+                        "Пропущен" -> "без разговора"
+                        "Исходящий" -> "длительность не определена"
+                        "Входящий · звонит", "Исходящий · вызов" -> "ожидает завершения"
+                        else -> "длительность не определена"
+                    }
+                }
+                result.add(CallEntry(title, type + " · " + time + " · " + durationText))
             }
         } catch (_: Exception) { }
         callHistory = result
@@ -281,16 +197,12 @@ class MainActivity : ComponentActivity() {
 private fun RecorderHome(
     permissionGranted: Boolean,
     contactsPermissionGranted: Boolean,
-    callLogPermissionGranted: Boolean,
     callScreeningRoleHeld: Boolean,
-    showCallLogPermissionOption: Boolean,
     callStatus: String,
     callHistory: List<CallEntry>,
-    systemCallLogAvailable: Boolean,
     onEnableCallScreeningRole: () -> Unit,
     onRequestPhonePermission: () -> Unit,
-    onRequestContactsPermission: () -> Unit,
-    onRequestCallLogPermission: () -> Unit
+    onRequestContactsPermission: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(20.dp),
@@ -323,27 +235,18 @@ private fun RecorderHome(
                             Button(onClick = onEnableCallScreeningRole) {
                                 Text("Включить определение номера")
                             }
-                            Text("Android попросит назначить Recorder One приложением для проверки звонков. Это может заменить другое приложение с такой ролью.")
+                            Text("Нужно выбрать Recorder One для проверки звонков. Это не заменяет Samsung «Телефон» по умолчанию.")
                         } else {
-                            Text("Роль проверки звонков включена.")
+                            Text("Роль проверки звонков включена. Samsung «Телефон» остаётся основным приложением.")
                         }
                     }
                     if (!contactsPermissionGranted) {
                         Button(onClick = onRequestContactsPermission) {
-                            Text("Разрешить имена из контактов")
+                            Text("Разрешить доступ к контактам")
                         }
+                        Text("Это нужно, чтобы Android передавал приложению также звонки с сохранённых номеров.")
                     } else {
-                        Text("Доступ к именам контактов предоставлен.")
-                    }
-                    if (showCallLogPermissionOption && !callLogPermissionGranted) {
-                        Button(onClick = onRequestCallLogPermission) {
-                            Text("Разрешить доступ к журналу вызовов")
-                        }
-                        Text("Дополнительный способ определения номера для Android 8 и 9.")
-                    } else if (showCallLogPermissionOption && callLogPermissionGranted) {
-                        Text("Доступ к системному журналу вызовов предоставлен.")
-                    } else {
-                        Text("На Android 10 и новее определение номера через системную службу доступно после включения роли проверки звонков.")
+                        Text("Доступ к контактам предоставлен.")
                     }
                 }
             }
@@ -362,10 +265,9 @@ private fun RecorderHome(
         }
         item {
             Text("Последние звонки", style = MaterialTheme.typography.titleLarge)
-            if (!systemCallLogAvailable) {
-                Text("Нет доступа к системному журналу вызовов Android. История не показана, чтобы не отображать неточные статусы.")
-            } else {
-                Text("Источник: системный журнал Android / Samsung «Телефон».")
+            Text("Записи сохраняются внутри RECORDER ONE по событиям Android. Доступ к системному журналу вызовов не требуется.")
+            if (!callScreeningRoleHeld && android.os.Build.VERSION.SDK_INT >= 29) {
+                Text("Включите определение номера, чтобы Android передавал приложению номера новых звонков.")
             }
         }
         if (callHistory.isEmpty()) {
@@ -388,11 +290,11 @@ private fun RecorderHome(
                         Text("  Устройство", style = MaterialTheme.typography.titleMedium)
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text("Android: ${android.os.Build.VERSION.RELEASE}")
-                    Text("Уровень API: ${android.os.Build.VERSION.SDK_INT}")
-                    Text("Производитель: ${android.os.Build.MANUFACTURER}")
-                    Text("Модель: ${android.os.Build.MODEL}")
-                    Text("Номер может быть недоступен из-за ограничений Android и прошивки.")
+                    Text("Android: " + android.os.Build.VERSION.RELEASE)
+                    Text("Уровень API: " + android.os.Build.VERSION.SDK_INT)
+                    Text("Производитель: " + android.os.Build.MANUFACTURER)
+                    Text("Модель: " + android.os.Build.MODEL)
+                    Text("Скрытые номера и некоторые типы вызовов Android может не передавать сторонним приложениям.")
                 }
             }
         }
