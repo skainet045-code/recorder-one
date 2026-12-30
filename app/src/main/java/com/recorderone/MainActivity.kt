@@ -46,6 +46,7 @@ data class CallEntry(val title: String, val details: String)
 class MainActivity : ComponentActivity() {
     private var permissionGranted by mutableStateOf(false)
     private var contactsPermissionGranted by mutableStateOf(false)
+    private var callLogPermissionGranted by mutableStateOf(false)
     private var callStatus by mutableStateOf("Ожидание телефонного события")
     private var callHistory by mutableStateOf(emptyList<CallEntry>())
     private lateinit var telephonyManager: TelephonyManager
@@ -73,11 +74,18 @@ class MainActivity : ComponentActivity() {
             refreshCallHistory()
         }
 
+    private val callLogPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            callLogPermissionGranted = granted
+            refreshCallHistory()
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         telephonyManager = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
+        callLogPermissionGranted = hasPermission(Manifest.permission.READ_CALL_LOG)
         refreshCallHistory()
 
         setContent {
@@ -89,6 +97,7 @@ class MainActivity : ComponentActivity() {
                     RecorderHome(
                         permissionGranted = permissionGranted,
                         contactsPermissionGranted = contactsPermissionGranted,
+                        callLogPermissionGranted = callLogPermissionGranted,
                         callStatus = callStatus,
                         callHistory = callHistory,
                         onRequestPhonePermission = {
@@ -96,6 +105,9 @@ class MainActivity : ComponentActivity() {
                         },
                         onRequestContactsPermission = {
                             contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        },
+                        onRequestCallLogPermission = {
+                            callLogPermissionLauncher.launch(Manifest.permission.READ_CALL_LOG)
                         }
                     )
                 }
@@ -161,10 +173,12 @@ class MainActivity : ComponentActivity() {
 private fun RecorderHome(
     permissionGranted: Boolean,
     contactsPermissionGranted: Boolean,
+    callLogPermissionGranted: Boolean,
     callStatus: String,
     callHistory: List<CallEntry>,
     onRequestPhonePermission: () -> Unit,
-    onRequestContactsPermission: () -> Unit
+    onRequestContactsPermission: () -> Unit,
+    onRequestCallLogPermission: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(20.dp),
@@ -198,6 +212,14 @@ private fun RecorderHome(
                         }
                     } else {
                         Text("Доступ к именам контактов предоставлен.")
+                    }
+                    if (!callLogPermissionGranted) {
+                        Button(onClick = onRequestCallLogPermission) {
+                            Text("Разрешить доступ к журналу вызовов")
+                        }
+                        Text("Это поможет получить номер из системного журнала Samsung.")
+                    } else {
+                        Text("Доступ к системному журналу вызовов предоставлен.")
                     }
                 }
             }
