@@ -66,6 +66,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         telephonyManager = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
+        callStatus = getSharedPreferences("recorder_one", MODE_PRIVATE)
+            .getString("last_call_status", callStatus) ?: callStatus
         permissionGranted = ContextCompat.checkSelfPermission(
             this, Manifest.permission.READ_PHONE_STATE
         ) == PackageManager.PERMISSION_GRANTED
@@ -90,6 +92,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        callStatus = getSharedPreferences("recorder_one", MODE_PRIVATE)
+            .getString("last_call_status", callStatus) ?: callStatus
         permissionGranted = ContextCompat.checkSelfPermission(
             this, Manifest.permission.READ_PHONE_STATE
         ) == PackageManager.PERMISSION_GRANTED
