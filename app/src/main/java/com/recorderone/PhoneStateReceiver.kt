@@ -1,12 +1,10 @@
 package com.recorderone
 
-import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.CallLog
+import android.content.pm.PackageManager
 import android.provider.ContactsContract
 import android.telephony.TelephonyManager
 import org.json.JSONArray
@@ -19,100 +17,120 @@ class PhoneStateReceiver : BroadcastReceiver() {
         val prefs = context.getSharedPreferences("recorder_one", Context.MODE_PRIVATE)
         val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
         val now = System.currentTimeMillis()
-        val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+        val broadcastNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) ?: ""
 
         when (state) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
-                val isNewCall = prefs.getLong("pending_started", 0L) == 0L
-                val edit = prefs.edit()
-                if (isNewCall) {
-                    edit.putLong("pending_started", now)
-                        .putBoolean("pending_answered", false)
-                        .putString("pending_direction", "INCOMING")
-                        .putString("pending_number", "")
+                val oldStarted = prefs.getLong("pending_started", 0L)
+                val oldDirection = prefs.getString("pending_direction", "") ?: ""
+                val reuseRecentMarker = oldStarted > 0L &&
+                    oldDirection == "INCOMING" &&
+                    now >= oldStarted &&
+                    now - oldStarted <= 5_000L
+                val started = if (reuseRecentMarker) oldStarted else now
+                val number = broadcastNumber.ifBlank {
+                    if (reuseRecentMarker) prefs.getString("pending_number", "") ?: "" else ""
                 }
-                if (!number.isNullOrBlank()) edit.putString("pending_number", number)
-                edit.putString("last_call_status", "Входящий звонок").apply()
-            }
-            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                val previousStarted = prefs.getLong("pending_started", 0L)
-                val previousDirection = prefs.getString("pending_direction", "") ?: ""
-                // A stale incoming marker must not turn a new outgoing attempt into a missed call.
-                val staleIncoming = previousDirection == "INCOMING" &&
-                    previousStarted > 0L && now - previousStarted > 10 * 60 * 1000L
-                if (previousStarted == 0L || staleIncoming) {
-                    // OFFHOOK without a recent RINGING event is treated as outgoing.
-                    prefs.edit()
-                        .putLong("pending_started", now)
-                        .putString("pending_direction", "OUTGOING")
-                        .putString("pending_number", "")
-                        .putBoolean("pending_answered", false)
-                        .apply()
-                }
+                val name = (if (number.isNotBlank()) lookupContactName(context, number) else null)
+                    ?: if (reuseRecentMarker) prefs.getString("pending_name", "") else ""
+                    ?: ""
+
                 prefs.edit()
-                    .putBoolean("pending_answered", true)
-                    .putString("last_call_status", "Разговор активен")
+                    .putLong("pending_started", started)
+                    .putString("pending_call_id", started.toString())
+                    .putString("pending_direction", "INCOMING")
+                    .putString("pending_number", number)
+                    .putString("pending_name", name)
+                    .putBoolean("pending_answered", false)
+                    .putLong("pending_connected_at", 0L)
+                    .putString("last_call_status", "Входящий звонок")
                     .apply()
+
+                CallHistoryStore.upsert(context, JSONObject().apply {
+                    put("callId", started)
+                    put("number", number)
+                    put("name", name)
+                    put("timestamp", started)
+                    put("durationSeconds", 0)
+                    put("type", "Входящий · звонит")
+                })
             }
+
+            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                val oldStarted = prefs.getLong("pending_started", 0L)
+                val oldDirection = prefs.getString("pending_direction", "") ?: ""
+                val staleMarker = oldStarted > 0L &&
+                    (now < oldStarted || now - oldStarted > 10 * 60 * 1000L)
+                val started = if (oldStarted == 0L || staleMarker) now else oldStarted
+                val direction = if (oldStarted == 0L || staleMarker) "OUTGOING" else oldDirection.ifBlank { "OUTGOING" }
+                val number = prefs.getString("pending_number", "") ?: ""
+                val name = prefs.getString("pending_name", "") ?: ""
+                val wasAnswered = prefs.getBoolean("pending_answered", false)
+                val connectedAt = prefs.getLong("pending_connected_at", 0L)
+                // OFFHOOK confirms an incoming call was answered. For outgoing calls
+                // it can mean only that dialing has started, not that the person answered.
+                val incomingAnswered = direction == "INCOMING"
+                val finalConnectedAt = if (incomingAnswered && !wasAnswered) now else connectedAt
+
+                prefs.edit()
+                    .putLong("pending_started", started)
+                    .putString("pending_call_id", started.toString())
+                    .putString("pending_direction", direction)
+                    .putString("pending_number", number)
+                    .putString("pending_name", name)
+                    .putBoolean("pending_answered", wasAnswered || incomingAnswered)
+                    .putLong("pending_connected_at", finalConnectedAt)
+                    .putString("last_call_status", "Вызов выполняется или активен")
+                    .apply()
+
+                CallHistoryStore.upsert(context, JSONObject().apply {
+                    put("callId", started)
+                    put("number", number)
+                    put("name", name)
+                    put("timestamp", started)
+                    put("durationSeconds", 0)
+                    put("type", if (direction == "INCOMING") "Принят" else "Исходящий · вызов")
+                })
+            }
+
             TelephonyManager.EXTRA_STATE_IDLE -> {
                 val started = prefs.getLong("pending_started", 0L)
                 if (started > 0L) {
-                    val answered = prefs.getBoolean("pending_answered", false)
                     val direction = prefs.getString("pending_direction", "INCOMING") ?: "INCOMING"
-                    // Android's call log is authoritative for direction and final outcome.
-                    // Do not filter by our provisional direction: that is exactly what can be wrong.
-                    val systemCall = readRecentSystemCall(context, started, now)
-                    val screenedAt = prefs.getLong("screened_incoming_time", 0L)
-                    val screenedNumber = if (direction == "INCOMING" && screenedAt >= started - 120000L && screenedAt <= now + 120000L)
-                        prefs.getString("screened_incoming_number", "") ?: "" else ""
-                    val savedNumber = systemCall?.number?.takeIf { it.isNotBlank() }
-                        ?: screenedNumber.takeIf { it.isNotBlank() }
-                        ?: (prefs.getString("pending_number", "") ?: "")
-                    val displayName = systemCall?.name?.takeIf { it.isNotBlank() }
-                        ?: prefs.getString("screened_incoming_name", null)?.takeIf { direction == "INCOMING" && savedNumber == screenedNumber }
-                        ?: lookupContactName(context, savedNumber)
-                    val duration = systemCall?.duration?.takeIf { it > 0L }
-                        ?: if (answered) ((now - started) / 1000L).coerceAtLeast(0L) else 0L
-                    val callType = when (systemCall?.type) {
-                        CallLog.Calls.OUTGOING_TYPE -> "Исходящий"
-                        CallLog.Calls.INCOMING_TYPE -> "Завершён"
-                        CallLog.Calls.MISSED_TYPE -> "Пропущен"
-                        CallLog.Calls.REJECTED_TYPE -> "Отклонён"
-                        CallLog.Calls.BLOCKED_TYPE -> "Заблокирован"
-                        else -> when {
-                            direction == "OUTGOING" -> "Исходящий"
-                            answered -> "Завершён"
-                            else -> "Пропущен"
-                        }
+                    val incomingAnswered = direction == "INCOMING" &&
+                        prefs.getBoolean("pending_answered", false)
+                    val connectedAt = prefs.getLong("pending_connected_at", 0L)
+                    val duration = if (incomingAnswered && connectedAt > 0L && now >= connectedAt) {
+                        (now - connectedAt) / 1000L
+                    } else {
+                        0L
                     }
-                    val entry = JSONObject().apply {
-                        put("number", savedNumber)
-                        put("name", displayName ?: "")
+                    val number = prefs.getString("pending_number", "") ?: ""
+                    val savedName = prefs.getString("pending_name", "") ?: ""
+                    val name = savedName.ifBlank { lookupContactName(context, number) ?: "" }
+                    val type = when {
+                        direction == "OUTGOING" -> "Исходящий"
+                        incomingAnswered -> "Принят"
+                        else -> "Пропущен"
+                    }
+
+                    CallHistoryStore.upsert(context, JSONObject().apply {
+                        put("callId", started)
+                        put("number", number)
+                        put("name", name)
                         put("timestamp", started)
                         put("durationSeconds", duration)
-                        put("type", callType)
-                        systemCall?.let { put("systemCallId", it.id) }
-                    }
-                    val history = try {
-                        JSONArray(prefs.getString("call_history", "[]") ?: "[]")
-                    } catch (_: Exception) {
-                        JSONArray()
-                    }
-                    // Prepend the new call without replacing the previous first entry.
-                    // JSONArray.put(index, value) replaces an existing item at that index.
-                    val updatedHistory = JSONArray().put(entry)
-                    for (i in 0 until history.length()) {
-                        updatedHistory.put(history.get(i))
-                    }
-                    val limited = JSONArray()
-                    for (i in 0 until minOf(updatedHistory.length(), 100)) limited.put(updatedHistory.get(i))
+                        put("type", type)
+                    })
                     prefs.edit()
-                        .putString("call_history", limited.toString())
                         .putString("last_call_status", "Телефон свободен")
                         .remove("pending_number")
+                        .remove("pending_name")
                         .remove("pending_started")
+                        .remove("pending_call_id")
                         .remove("pending_answered")
                         .remove("pending_direction")
+                        .remove("pending_connected_at")
                         .apply()
                 } else {
                     prefs.edit().putString("last_call_status", "Телефон свободен").apply()
@@ -121,45 +139,67 @@ class PhoneStateReceiver : BroadcastReceiver() {
         }
     }
 
-    private data class SystemCall(val id: Long, val number: String, val name: String, val duration: Long, val type: Int)
-
-    private fun readRecentSystemCall(context: Context, started: Long, ended: Long): SystemCall? {
-        if (context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return null
-        return try {
-            val columns = arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DURATION, CallLog.Calls.TYPE, CallLog.Calls.DATE)
-            val selection = CallLog.Calls.DATE + " >= ? AND " + CallLog.Calls.DATE + " <= ?"
-            val args = arrayOf((started - 120000L).toString(), (ended + 120000L).toString())
-            context.contentResolver.query(CallLog.Calls.CONTENT_URI, columns, selection, args, CallLog.Calls.DATE + " DESC")?.use { cursor ->
-                var best: SystemCall? = null
-                var bestDistance = Long.MAX_VALUE
-                while (cursor.moveToNext()) {
-                    val timestamp = cursor.getLong(5)
-                    val distance = kotlin.math.abs(timestamp - started)
-                    if (distance < bestDistance) {
-                        bestDistance = distance
-                        best = SystemCall(
-                            cursor.getLong(0),
-                            cursor.getString(1) ?: "",
-                            cursor.getString(2) ?: "",
-                            cursor.getLong(3),
-                            cursor.getInt(4)
-                        )
-                    }
-                }
-                best
-            }
-        } catch (_: Exception) { null }
-    }
-
     private fun lookupContactName(context: Context, number: String): String? {
         if (number.isBlank() ||
-            context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+            context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
         ) return null
         return try {
-            val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
-            context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(number)
+            )
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
-        } catch (_: Exception) { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+internal object CallHistoryStore {
+    fun upsert(context: Context, entry: JSONObject) {
+        val prefs = context.getSharedPreferences("recorder_one", Context.MODE_PRIVATE)
+        val history = try {
+            JSONArray(prefs.getString("call_history", "[]") ?: "[]")
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        val callId = entry.optLong("callId", 0L)
+        val rebuilt = JSONArray()
+        var replaced = false
+
+        for (i in 0 until history.length()) {
+            val oldEntry = history.optJSONObject(i) ?: continue
+            if (callId != 0L && oldEntry.optLong("callId", -1L) == callId) {
+                if (!replaced) {
+                    rebuilt.put(entry)
+                    replaced = true
+                }
+            } else {
+                rebuilt.put(oldEntry)
+            }
+        }
+
+        val ordered = if (replaced) {
+            rebuilt
+        } else {
+            JSONArray().apply {
+                put(entry)
+                for (i in 0 until rebuilt.length()) put(rebuilt.get(i))
+            }
+        }
+
+        val limited = JSONArray()
+        for (i in 0 until minOf(ordered.length(), 100)) {
+            limited.put(ordered.get(i))
+        }
+        prefs.edit().putString("call_history", limited.toString()).apply()
     }
 }
