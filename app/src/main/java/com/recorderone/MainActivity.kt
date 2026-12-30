@@ -176,7 +176,8 @@ class MainActivity : ComponentActivity() {
                 CallLog.Calls.CACHED_NAME,
                 CallLog.Calls.DATE,
                 CallLog.Calls.DURATION,
-                CallLog.Calls.TYPE
+                CallLog.Calls.TYPE,
+                CallLog.Calls._ID
             )
             contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
@@ -190,6 +191,7 @@ class MainActivity : ComponentActivity() {
                 val dateIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.DATE)
                 val durationIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.DURATION)
                 val typeIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.TYPE)
+                val idIndex = cursor.getColumnIndexOrThrow(CallLog.Calls._ID)
                 var count = 0
                 while (cursor.moveToNext() && count < 100) {
                     val number = cursor.getString(numberIndex) ?: ""
@@ -197,6 +199,7 @@ class MainActivity : ComponentActivity() {
                     val timestamp = cursor.getLong(dateIndex)
                     val duration = cursor.getLong(durationIndex)
                     val systemType = cursor.getInt(typeIndex)
+                    val systemCallId = cursor.getLong(idIndex)
                     val label = when (systemType) {
                         CallLog.Calls.INCOMING_TYPE -> "Завершён"
                         CallLog.Calls.MISSED_TYPE -> "Пропущен"
@@ -212,14 +215,11 @@ class MainActivity : ComponentActivity() {
                         put("timestamp", timestamp)
                         put("durationSeconds", duration)
                         put("type", label)
+                        put("systemCallId", systemCallId)
                     }
+                    // Use Android's stable row ID; never merge calls by number/time.
                     val duplicateIndex = merged.indexOfFirst { old ->
-                        // Android's call log is authoritative for direction and outcome.
-                        // Replace an app-side provisional entry even if it was misclassified.
-                        val oldNumber = old.optString("number")
-                        number.isNotBlank() && oldNumber == number &&
-                            // Only collapse the same call event, not two separate calls to one contact.
-                            kotlin.math.abs(old.optLong("timestamp") - timestamp) <= 5000L
+                        old.optLong("systemCallId", -1L) == systemCallId
                     }
                     if (duplicateIndex >= 0) merged.removeAt(duplicateIndex)
                     merged.add(entry)
