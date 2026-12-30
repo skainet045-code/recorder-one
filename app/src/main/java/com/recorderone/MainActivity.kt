@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
+        callLogPermissionGranted = hasPermission(Manifest.permission.READ_CALL_LOG)
         refreshCallHistory()
         if (permissionGranted) startCallStateMonitoring()
     }
