@@ -219,7 +219,7 @@ class MainActivity : ComponentActivity() {
                         val oldNumber = old.optString("number")
                         number.isNotBlank() && oldNumber == number &&
                             // Only collapse the same call event, not two separate calls to one contact.
-                            kotlin.math.abs(old.optLong("timestamp") - timestamp) <= 10000L
+                            kotlin.math.abs(old.optLong("timestamp") - timestamp) <= 5000L
                     }
                     if (duplicateIndex >= 0) merged.removeAt(duplicateIndex)
                     merged.add(entry)
