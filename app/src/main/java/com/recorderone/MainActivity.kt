@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
         telephonyManager = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
+        callLogPermissionGranted = hasPermission(Manifest.permission.READ_CALL_LOG)
         refreshCallHistory()
 
         setContent {
@@ -97,6 +98,7 @@ class MainActivity : ComponentActivity() {
                         permissionGranted = permissionGranted,
                         contactsPermissionGranted = contactsPermissionGranted,
                         callLogPermissionGranted = callLogPermissionGranted,
+                        showCallLogPermissionOption = android.os.Build.VERSION.SDK_INT < 29,
                         callStatus = callStatus,
                         callHistory = callHistory,
                         onRequestPhonePermission = {
@@ -174,6 +176,7 @@ private fun RecorderHome(
     permissionGranted: Boolean,
     contactsPermissionGranted: Boolean,
     callLogPermissionGranted: Boolean,
+    showCallLogPermissionOption: Boolean,
     callStatus: String,
     callHistory: List<CallEntry>,
     onRequestPhonePermission: () -> Unit,
@@ -213,13 +216,15 @@ private fun RecorderHome(
                     } else {
                         Text("Доступ к именам контактов предоставлен.")
                     }
-                    if (!callLogPermissionGranted) {
+                    if (showCallLogPermissionOption && !callLogPermissionGranted) {
                         Button(onClick = onRequestCallLogPermission) {
                             Text("Разрешить доступ к журналу вызовов")
                         }
-                        Text("Это поможет получить номер из системного журнала Samsung.")
-                    } else {
+                        Text("Дополнительный способ определения номера для Android 8 и 9.")
+                    } else if (showCallLogPermissionOption && callLogPermissionGranted) {
                         Text("Доступ к системному журналу вызовов предоставлен.")
+                    } else {
+                        Text("На Android 10 и новее используется системная служба определения номера; доступ к журналу вызовов не запрашивается.")
                     }
                 }
             }
