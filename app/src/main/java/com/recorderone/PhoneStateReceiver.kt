@@ -90,11 +90,12 @@ class PhoneStateReceiver : BroadcastReceiver() {
                     } catch (_: Exception) {
                         JSONArray()
                     }
-                    val updatedHistory = JSONArray()
+                    // Prepend the new call without replacing the previous first entry.
+                    // JSONArray.put(index, value) replaces an existing item at that index.
+                    val updatedHistory = JSONArray().put(entry)
                     for (i in 0 until history.length()) {
                         updatedHistory.put(history.get(i))
                     }
-                    updatedHistory.put(0, entry)
                     val limited = JSONArray()
                     for (i in 0 until minOf(updatedHistory.length(), 100)) limited.put(updatedHistory.get(i))
                     prefs.edit()
