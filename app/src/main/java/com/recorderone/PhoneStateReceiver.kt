@@ -26,12 +26,20 @@ class PhoneStateReceiver : BroadcastReceiver() {
 
         when (state) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
-                prefs.edit()
-                    .putString("pending_number", number ?: "")
-                    .putLong("pending_started", now)
-                    .putBoolean("pending_answered", false)
-                    .putString("last_call_status", "Входящий звонок")
-                    .apply()
+                // Some Android versions deliver more than one RINGING broadcast:
+                // one may contain no number and a later one may contain it.
+                // Keep the original start time and never erase a number with a blank value.
+                val edit = prefs.edit()
+                if (prefs.getLong("pending_started", 0L) == 0L) {
+                    edit.putLong("pending_started", now)
+                        .putBoolean("pending_answered", false)
+                }
+                if (!number.isNullOrBlank()) {
+                    edit.putString("pending_number", number)
+                } else if (prefs.getLong("pending_started", 0L) == 0L) {
+                    edit.putString("pending_number", "")
+                }
+                edit.putString("last_call_status", "Входящий звонок").apply()
             }
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                 if (prefs.getLong("pending_started", 0L) == 0L) {
