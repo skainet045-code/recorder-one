@@ -214,15 +214,10 @@ class MainActivity : ComponentActivity() {
                         put("type", label)
                     }
                     val duplicateIndex = merged.indexOfFirst { old ->
-                        val oldType = old.optString("type")
-                        val sameDirection = when (systemType) {
-                            CallLog.Calls.INCOMING_TYPE, CallLog.Calls.MISSED_TYPE ->
-                                oldType == "Входящий" || oldType == "Завершён" || oldType == "Пропущен"
-                            CallLog.Calls.OUTGOING_TYPE -> oldType == "Исходящий"
-                            else -> oldType == label
-                        }
+                        // Android's call log is authoritative for direction and outcome.
+                        // Replace an app-side provisional entry even if it was misclassified.
                         val oldNumber = old.optString("number")
-                        sameDirection && number.isNotBlank() && oldNumber == number &&
+                        number.isNotBlank() && oldNumber == number &&
                             kotlin.math.abs(old.optLong("timestamp") - timestamp) <= 120000L
                     }
                     if (duplicateIndex >= 0) merged.removeAt(duplicateIndex)
