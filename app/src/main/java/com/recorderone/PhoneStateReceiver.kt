@@ -76,9 +76,18 @@ class PhoneStateReceiver : BroadcastReceiver() {
                     } catch (_: Exception) {
                         JSONArray()
                     }
-                    history.put(0, entry)
+                    // Replace the provisional entry created by CallerScreeningService
+                    // instead of adding a duplicate for the same call.
+                    val updatedHistory = JSONArray()
+                    for (i in 0 until history.length()) {
+                        val oldEntry = history.optJSONObject(i)
+                        if (oldEntry?.optLong("timestamp", -1L) != started) {
+                            updatedHistory.put(history.get(i))
+                        }
+                    }
+                    updatedHistory.put(0, entry)
                     val limited = JSONArray()
-                    for (i in 0 until minOf(history.length(), 100)) limited.put(history.get(i))
+                    for (i in 0 until minOf(updatedHistory.length(), 100)) limited.put(updatedHistory.get(i))
                     prefs.edit()
                         .putString("call_history", limited.toString())
                         .putString("last_call_status", "Телефон свободен")
