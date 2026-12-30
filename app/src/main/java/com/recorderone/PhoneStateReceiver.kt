@@ -83,6 +83,7 @@ class PhoneStateReceiver : BroadcastReceiver() {
                         put("timestamp", started)
                         put("durationSeconds", duration)
                         put("type", callType)
+                        systemCall?.let { put("systemCallId", it.id) }
                     }
                     val history = try {
                         JSONArray(prefs.getString("call_history", "[]") ?: "[]")
@@ -91,13 +92,7 @@ class PhoneStateReceiver : BroadcastReceiver() {
                     }
                     val updatedHistory = JSONArray()
                     for (i in 0 until history.length()) {
-                        val oldEntry = history.optJSONObject(i)
-                        val oldTimestamp = oldEntry?.optLong("timestamp", -1L) ?: -1L
-                        val sameIncomingCall = direction == "INCOMING" && oldEntry != null &&
-                            oldEntry.optString("type") == "Входящий" &&
-                            oldTimestamp in (started - 120000L)..(now + 120000L) &&
-                            (savedNumber.isBlank() || oldEntry.optString("number") == savedNumber)
-                        if (!sameIncomingCall) updatedHistory.put(history.get(i))
+                        updatedHistory.put(history.get(i))
                     }
                     updatedHistory.put(0, entry)
                     val limited = JSONArray()
@@ -117,16 +112,16 @@ class PhoneStateReceiver : BroadcastReceiver() {
         }
     }
 
-    private data class SystemCall(val number: String, val name: String, val duration: Long, val type: Int)
+    private data class SystemCall(val id: Long, val number: String, val name: String, val duration: Long, val type: Int)
 
     private fun readRecentSystemCall(context: Context, started: Long, ended: Long, expectedType: Int): SystemCall? {
         if (context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return null
         return try {
-            val columns = arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DURATION, CallLog.Calls.TYPE)
+            val columns = arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DURATION, CallLog.Calls.TYPE)
             val selection = CallLog.Calls.DATE + " >= ? AND " + CallLog.Calls.DATE + " <= ? AND " + CallLog.Calls.TYPE + " = ?"
             val args = arrayOf((started - 120000L).toString(), (ended + 120000L).toString(), expectedType.toString())
             context.contentResolver.query(CallLog.Calls.CONTENT_URI, columns, selection, args, CallLog.Calls.DATE + " DESC")?.use { cursor ->
-                if (cursor.moveToFirst()) SystemCall(cursor.getString(0) ?: "", cursor.getString(1) ?: "", cursor.getLong(2), cursor.getInt(3)) else null
+                if (cursor.moveToFirst()) SystemCall(cursor.getLong(0), cursor.getString(1) ?: "", cursor.getString(2) ?: "", cursor.getLong(3), cursor.getInt(4)) else null
             }
         } catch (_: Exception) { null }
     }
