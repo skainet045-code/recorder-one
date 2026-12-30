@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhoneInTalk
@@ -35,42 +36,49 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class CallEntry(val title: String, val details: String)
 
 class MainActivity : ComponentActivity() {
     private var permissionGranted by mutableStateOf(false)
+    private var contactsPermissionGranted by mutableStateOf(false)
     private var callStatus by mutableStateOf("Ожидание телефонного события")
+    private var callHistory by mutableStateOf(emptyList<CallEntry>())
     private lateinit var telephonyManager: TelephonyManager
 
     private val phoneStateListener = object : PhoneStateListener() {
         override fun onCallStateChanged(state: Int, phoneNumber: String?) {
             callStatus = when (state) {
                 TelephonyManager.CALL_STATE_RINGING -> "Входящий вызов: телефон звонит"
-                TelephonyManager.CALL_STATE_OFFHOOK -> "Вызов активен (разговор или набор номера)"
-                TelephonyManager.CALL_STATE_IDLE -> "Телефон свободен — активного вызова нет"
+                TelephonyManager.CALL_STATE_OFFHOOK -> "Вызов активен"
+                TelephonyManager.CALL_STATE_IDLE -> "Телефон свободен"
                 else -> "Состояние вызова изменилось"
             }
         }
     }
 
-    private val permissionLauncher =
+    private val phonePermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             permissionGranted = granted
-            callStatus = if (granted) {
-                "Разрешение получено. Ожидание телефонного события"
-            } else {
-                "Нет разрешения на чтение состояния телефона"
-            }
             if (granted) startCallStateMonitoring()
+        }
+
+    private val contactsPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            contactsPermissionGranted = granted
+            refreshCallHistory()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         telephonyManager = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
-        callStatus = getSharedPreferences("recorder_one", MODE_PRIVATE)
-            .getString("last_call_status", callStatus) ?: callStatus
-        permissionGranted = ContextCompat.checkSelfPermission(
-            this, Manifest.permission.READ_PHONE_STATE
-        ) == PackageManager.PERMISSION_GRANTED
+        permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
+        contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
+        refreshCallHistory()
 
         setContent {
             MaterialTheme {
@@ -80,9 +88,14 @@ class MainActivity : ComponentActivity() {
                 ) {
                     RecorderHome(
                         permissionGranted = permissionGranted,
+                        contactsPermissionGranted = contactsPermissionGranted,
                         callStatus = callStatus,
-                        onRequestPermission = {
-                            permissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+                        callHistory = callHistory,
+                        onRequestPhonePermission = {
+                            phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+                        },
+                        onRequestContactsPermission = {
+                            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                         }
                     )
                 }
@@ -90,29 +103,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun hasPermission(permission: String) =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
     override fun onResume() {
         super.onResume()
-        callStatus = getSharedPreferences("recorder_one", MODE_PRIVATE)
-            .getString("last_call_status", callStatus) ?: callStatus
-        permissionGranted = ContextCompat.checkSelfPermission(
-            this, Manifest.permission.READ_PHONE_STATE
-        ) == PackageManager.PERMISSION_GRANTED
+        permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
+        contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
+        refreshCallHistory()
         if (permissionGranted) startCallStateMonitoring()
+    }
+
+    private fun refreshCallHistory() {
+        val raw = getSharedPreferences("recorder_one", MODE_PRIVATE)
+            .getString("call_history", "[]") ?: "[]"
+        val result = mutableListOf<CallEntry>()
+        try {
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val number = item.optString("number")
+                val name = item.optString("name")
+                val title = name.ifBlank { number.ifBlank { "Номер не определён" } }
+                val time = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                    .format(Date(item.optLong("timestamp")))
+                val duration = item.optLong("durationSeconds")
+                val durationText = if (duration > 0) "%d:%02d".format(duration / 60, duration % 60)
+                    else "без ответа"
+                val type = item.optString("type", "Звонок")
+                result.add(CallEntry(title, "$type · $time · $durationText"))
+            }
+        } catch (_: Exception) { }
+        callHistory = result
     }
 
     @Suppress("DEPRECATION")
     private fun startCallStateMonitoring() {
-        if (ContextCompat.checkSelfPermission(
-                this, Manifest.permission.READ_PHONE_STATE
-            ) != PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!hasPermission(Manifest.permission.READ_PHONE_STATE)) return
         try {
             telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_CALL_STATE)
-            callStatus = "Мониторинг включён. Можно пользоваться телефоном как обычно."
-        } catch (_: SecurityException) {
-            callStatus = "Android не разрешил получать состояние звонка"
+            callStatus = "Мониторинг состояния звонков включён"
         } catch (_: Exception) {
-            callStatus = "Не удалось включить мониторинг звонков на этом устройстве"
+            callStatus = "Не удалось включить мониторинг звонков"
         }
     }
 
@@ -120,9 +152,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         try {
             telephonyManager.listen(phoneStateListener, PhoneStateListener.LISTEN_NONE)
-        } catch (_: Exception) {
-            // Best-effort cleanup when the screen is no longer active.
-        }
+        } catch (_: Exception) { }
         super.onPause()
     }
 }
@@ -130,8 +160,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun RecorderHome(
     permissionGranted: Boolean,
+    contactsPermissionGranted: Boolean,
     callStatus: String,
-    onRequestPermission: () -> Unit
+    callHistory: List<CallEntry>,
+    onRequestPhonePermission: () -> Unit,
+    onRequestContactsPermission: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(20.dp),
@@ -139,7 +172,7 @@ private fun RecorderHome(
     ) {
         item {
             Text("RECORDER ONE", style = MaterialTheme.typography.headlineMedium)
-            Text("Проверка состояния телефонных звонков")
+            Text("Журнал телефонных звонков")
         }
         item {
             Card(colors = CardDefaults.cardColors(
@@ -153,19 +186,19 @@ private fun RecorderHome(
                     Spacer(Modifier.height(8.dp))
                     Text(callStatus)
                     if (!permissionGranted) {
-                        Spacer(Modifier.height(8.dp))
-                        Button(onClick = onRequestPermission) {
+                        Button(onClick = onRequestPhonePermission) {
                             Text("Разрешить доступ к телефону")
                         }
                     } else {
-                        Text("Разрешение READ_PHONE_STATE предоставлено.")
+                        Text("Доступ к состоянию телефона предоставлен.")
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Приложение проверяет только состояние вызова. " +
-                        "Оно не записывает разговор и не получает гарантированный доступ " +
-                        "к голосу собеседника."
-                    )
+                    if (!contactsPermissionGranted) {
+                        Button(onClick = onRequestContactsPermission) {
+                            Text("Разрешить имена из контактов")
+                        }
+                    } else {
+                        Text("Доступ к именам контактов предоставлен.")
+                    }
                 }
             }
         }
@@ -177,10 +210,22 @@ private fun RecorderHome(
                         Text("  Запись звука", style = MaterialTheme.typography.titleMedium)
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Запись будет отдельной функцией с явным запуском и уведомлением. " +
-                        "Доступ к микрофону сам по себе не гарантирует запись обеих сторон."
-                    )
+                    Text("Запись разговоров пока не включена. Журнал звонков и аудиозаписи будут связываться отдельно.")
+                }
+            }
+        }
+        item {
+            Text("Последние звонки", style = MaterialTheme.typography.titleLarge)
+        }
+        if (callHistory.isEmpty()) {
+            item { Text("Здесь появятся звонки после проверки на устройстве.") }
+        } else {
+            items(callHistory) { entry ->
+                Card {
+                    Column(Modifier.padding(14.dp)) {
+                        Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                        Text(entry.details, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
@@ -196,8 +241,7 @@ private fun RecorderHome(
                     Text("Уровень API: ${android.os.Build.VERSION.SDK_INT}")
                     Text("Производитель: ${android.os.Build.MANUFACTURER}")
                     Text("Модель: ${android.os.Build.MODEL}")
-                    Spacer(Modifier.height(8.dp))
-                    Text("Запись разговоров должна быть заметной и соответствовать требованиям согласия участников.")
+                    Text("Номер может быть недоступен из-за ограничений Android и прошивки.")
                 }
             }
         }
