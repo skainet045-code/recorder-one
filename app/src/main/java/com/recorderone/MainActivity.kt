@@ -165,7 +165,7 @@ class MainActivity : ComponentActivity() {
     // reliably to background receivers.
     private fun syncSystemCallLog(): Boolean {
         if (!hasPermission(Manifest.permission.READ_CALL_LOG)) return false
-        try {
+        return try {
             // Android/Samsung call log is the single source of truth.
             // Do not mix provisional PHONE_STATE guesses into displayed history.
             val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
