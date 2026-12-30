@@ -218,7 +218,8 @@ class MainActivity : ComponentActivity() {
                         // Replace an app-side provisional entry even if it was misclassified.
                         val oldNumber = old.optString("number")
                         number.isNotBlank() && oldNumber == number &&
-                            kotlin.math.abs(old.optLong("timestamp") - timestamp) <= 120000L
+                            // Only collapse the same call event, not two separate calls to one contact.
+                            kotlin.math.abs(old.optLong("timestamp") - timestamp) <= 10000L
                     }
                     if (duplicateIndex >= 0) merged.removeAt(duplicateIndex)
                     merged.add(entry)
