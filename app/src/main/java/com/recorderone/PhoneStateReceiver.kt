@@ -47,9 +47,14 @@ class PhoneStateReceiver : BroadcastReceiver() {
                 if (started > 0L) {
                     val answered = prefs.getBoolean("pending_answered", false)
                     val systemCall = readRecentSystemCall(context, started, now)
+                    val screenedAt = prefs.getLong("screened_incoming_time", 0L)
+                    val screenedNumber = if (screenedAt >= started - 120000L && screenedAt <= now + 120000L)
+                        prefs.getString("screened_incoming_number", "") ?: "" else ""
                     val savedNumber = systemCall?.number?.takeIf { it.isNotBlank() }
+                        ?: screenedNumber.takeIf { it.isNotBlank() }
                         ?: (prefs.getString("pending_number", "") ?: "")
                     val displayName = systemCall?.name?.takeIf { it.isNotBlank() }
+                        ?: prefs.getString("screened_incoming_name", null)?.takeIf { savedNumber == screenedNumber }
                         ?: lookupContactName(context, savedNumber)
                     val entry = JSONObject().apply {
                         put("number", savedNumber)
