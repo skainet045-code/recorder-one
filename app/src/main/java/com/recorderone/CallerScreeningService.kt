@@ -1,59 +1,94 @@
 package com.recorderone
 
 import android.net.Uri
+import android.os.Build
 import android.telecom.Call
 import android.telecom.CallScreeningService
 import android.content.pm.PackageManager
 import android.provider.ContactsContract
+import org.json.JSONObject
 
 class CallerScreeningService : CallScreeningService() {
     override fun onScreenCall(details: Call.Details) {
-        val handle: Uri? = details.handle
-        val number = if (handle?.scheme == "tel") handle.schemeSpecificPart else ""
-        if (!number.isNullOrBlank()) {
-            val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
+        val direction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when (details.callDirection) {
+                Call.Details.DIRECTION_INCOMING -> "INCOMING"
+                Call.Details.DIRECTION_OUTGOING -> "OUTGOING"
+                else -> ""
+            }
+        } else {
+            "INCOMING"
+        }
+
+        if (direction.isNotBlank()) {
+            val handle: Uri? = details.handle
+            val number = if (handle?.scheme == "tel") handle.schemeSpecificPart else ""
             val now = System.currentTimeMillis()
-            val contactName = lookupContactName(number)
-            // Save a visible provisional call immediately. This gives the journal
-            // a fallback even if the PHONE_STATE broadcast is missed after reboot.
-            val provisional = org.json.JSONObject().apply {
-                put("number", number)
-                put("name", contactName ?: "")
-                put("timestamp", now)
-                put("durationSeconds", 0)
-                put("type", "Входящий")
+            val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
+            val oldStarted = prefs.getLong("pending_started", 0L)
+            val oldDirection = prefs.getString("pending_direction", "") ?: ""
+            // Reuse a marker created moments earlier by PHONE_STATE, so one call
+            // produces one journal row regardless of callback order.
+            val reuseRecentMarker = oldStarted > 0L &&
+                oldDirection == direction &&
+                now >= oldStarted &&
+                now - oldStarted <= 5_000L
+            val started = if (reuseRecentMarker) oldStarted else now
+            val savedNumber = number.ifBlank {
+                if (reuseRecentMarker) prefs.getString("pending_number", "") ?: "" else ""
             }
-            val history = try {
-                org.json.JSONArray(prefs.getString("call_history", "[]") ?: "[]")
-            } catch (_: Exception) {
-                org.json.JSONArray()
-            }
-            history.put(0, provisional)
-            val limited = org.json.JSONArray()
-            for (i in 0 until minOf(history.length(), 100)) limited.put(history.get(i))
+            val contactName = lookupContactName(savedNumber)
+                ?: if (reuseRecentMarker) prefs.getString("pending_name", "") else ""
+                ?: ""
+            val label = if (direction == "INCOMING") "Входящий · звонит" else "Исходящий · вызов"
+
             prefs.edit()
-                .putString("screened_incoming_number", number)
-                .putLong("screened_incoming_time", now)
-                .putLong("pending_started", now)
-                .putString("pending_number", number)
-                .putString("pending_direction", "INCOMING")
+                .putLong("pending_started", started)
+                .putString("pending_call_id", started.toString())
+                .putString("pending_number", savedNumber)
+                .putString("pending_name", contactName)
+                .putString("pending_direction", direction)
                 .putBoolean("pending_answered", false)
-                .putString("call_history", limited.toString())
+                .putLong("pending_connected_at", 0L)
                 .apply()
-            if (contactName != null) {
-                prefs.edit().putString("screened_incoming_name", contactName).apply()
+
+            CallHistoryStore.upsert(this, JSONObject().apply {
+                put("callId", started)
+                put("number", savedNumber)
+                put("name", contactName)
+                put("timestamp", started)
+                put("durationSeconds", 0)
+                put("type", label)
+            })
+
+            if (direction == "INCOMING") {
+                val response = CallResponse.Builder()
+                    .setDisallowCall(false)
+                    .setRejectCall(false)
+                    .setSkipCallLog(false)
+                    .setSkipNotification(false)
+                    .build()
+                respondToCall(details, response)
             }
         }
-        val response = CallResponse.Builder().setDisallowCall(false).setRejectCall(false)
-            .setSkipCallLog(false).setSkipNotification(false).build()
-        respondToCall(details, response)
     }
 
     private fun lookupContactName(number: String): String? {
-        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+        if (number.isBlank() ||
+            checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+        ) return null
         return try {
-            val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
-            contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(number)
+            )
+            contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
         } catch (_: Exception) {
