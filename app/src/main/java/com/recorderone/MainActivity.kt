@@ -3,6 +3,7 @@ package com.recorderone
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.provider.CallLog
 import android.app.role.RoleManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -156,7 +158,90 @@ class MainActivity : ComponentActivity() {
         if (permissionGranted) startCallStateMonitoring()
     }
 
+    // Reconcile the app journal with Android's own call log whenever the app opens.
+    // This is a fallback for devices that do not deliver PHONE_STATE broadcasts
+    // reliably to background receivers.
+    private fun syncSystemCallLog() {
+        if (!hasPermission(Manifest.permission.READ_CALL_LOG)) return
+        try {
+            val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
+            val existing = JSONArray(prefs.getString("call_history", "[]") ?: "[]")
+            val merged = mutableListOf<JSONObject>()
+            for (i in 0 until existing.length()) {
+                existing.optJSONObject(i)?.let { merged.add(it) }
+            }
+
+            val columns = arrayOf(
+                CallLog.Calls.NUMBER,
+                CallLog.Calls.CACHED_NAME,
+                CallLog.Calls.DATE,
+                CallLog.Calls.DURATION,
+                CallLog.Calls.TYPE
+            )
+            contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                columns,
+                null,
+                null,
+                CallLog.Calls.DATE + " DESC"
+            )?.use { cursor ->
+                val numberIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.NUMBER)
+                val nameIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.CACHED_NAME)
+                val dateIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.DATE)
+                val durationIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.DURATION)
+                val typeIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.TYPE)
+                var count = 0
+                while (cursor.moveToNext() && count < 100) {
+                    val number = cursor.getString(numberIndex) ?: ""
+                    val name = cursor.getString(nameIndex) ?: ""
+                    val timestamp = cursor.getLong(dateIndex)
+                    val duration = cursor.getLong(durationIndex)
+                    val systemType = cursor.getInt(typeIndex)
+                    val label = when (systemType) {
+                        CallLog.Calls.INCOMING_TYPE -> "Завершён"
+                        CallLog.Calls.MISSED_TYPE -> "Пропущен"
+                        CallLog.Calls.OUTGOING_TYPE -> "Исходящий"
+                        CallLog.Calls.REJECTED_TYPE -> "Отклонён"
+                        CallLog.Calls.BLOCKED_TYPE -> "Заблокирован"
+                        else -> null
+                    } ?: continue
+
+                    val entry = JSONObject().apply {
+                        put("number", number)
+                        put("name", name)
+                        put("timestamp", timestamp)
+                        put("durationSeconds", duration)
+                        put("type", label)
+                    }
+                    val duplicateIndex = merged.indexOfFirst { old ->
+                        val oldType = old.optString("type")
+                        val sameDirection = when (systemType) {
+                            CallLog.Calls.INCOMING_TYPE, CallLog.Calls.MISSED_TYPE ->
+                                oldType == "Входящий" || oldType == "Завершён" || oldType == "Пропущен"
+                            CallLog.Calls.OUTGOING_TYPE -> oldType == "Исходящий"
+                            else -> oldType == label
+                        }
+                        val oldNumber = old.optString("number")
+                        sameDirection && number.isNotBlank() && oldNumber == number &&
+                            kotlin.math.abs(old.optLong("timestamp") - timestamp) <= 120000L
+                    }
+                    if (duplicateIndex >= 0) merged.removeAt(duplicateIndex)
+                    merged.add(entry)
+                    count++
+                }
+            }
+
+            merged.sortByDescending { it.optLong("timestamp") }
+            val result = JSONArray()
+            for (entry in merged.take(100)) result.put(entry)
+            prefs.edit().putString("call_history", result.toString()).apply()
+        } catch (_: Exception) {
+            // Keep the existing in-app journal if Android denies call-log access.
+        }
+    }
+
     private fun refreshCallHistory() {
+        syncSystemCallLog()
         val raw = getSharedPreferences("recorder_one", MODE_PRIVATE)
             .getString("call_history", "[]") ?: "[]"
         val result = mutableListOf<CallEntry>()
