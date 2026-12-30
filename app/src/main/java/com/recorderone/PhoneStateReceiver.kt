@@ -1,26 +1,100 @@
 package com.recorderone
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.ContactsContract
 import android.telephony.TelephonyManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class PhoneStateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
 
-        val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE)
-        val message = when (state) {
-            TelephonyManager.EXTRA_STATE_RINGING -> "Входящий вызов: телефон звонит"
-            TelephonyManager.EXTRA_STATE_OFFHOOK -> "Вызов активен (разговор или набор номера)"
-            TelephonyManager.EXTRA_STATE_IDLE -> "Телефон свободен — активного вызова нет"
-            else -> return
-        }
+        val prefs = context.getSharedPreferences("recorder_one", Context.MODE_PRIVATE)
+        val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
+        val now = System.currentTimeMillis()
+        val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
 
-        context.getSharedPreferences("recorder_one", Context.MODE_PRIVATE)
-            .edit()
-            .putString("last_call_status", message)
-            .putLong("last_call_event_time", System.currentTimeMillis())
-            .apply()
+        when (state) {
+            TelephonyManager.EXTRA_STATE_RINGING -> {
+                prefs.edit()
+                    .putString("pending_number", number ?: "")
+                    .putLong("pending_started", now)
+                    .putBoolean("pending_answered", false)
+                    .putString("last_call_status", "Входящий звонок")
+                    .apply()
+            }
+            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                if (prefs.getLong("pending_started", 0L) == 0L) {
+                    prefs.edit().putLong("pending_started", now).apply()
+                }
+                prefs.edit()
+                    .putBoolean("pending_answered", true)
+                    .putString("last_call_status", "Разговор активен")
+                    .apply()
+            }
+            TelephonyManager.EXTRA_STATE_IDLE -> {
+                val started = prefs.getLong("pending_started", 0L)
+                if (started > 0L) {
+                    val savedNumber = prefs.getString("pending_number", "") ?: ""
+                    val answered = prefs.getBoolean("pending_answered", false)
+                    val displayName = lookupContactName(context, savedNumber)
+                    val entry = JSONObject().apply {
+                        put("number", savedNumber)
+                        put("name", displayName ?: "")
+                        put("timestamp", started)
+                        put("durationSeconds", if (answered) ((now - started) / 1000L).coerceAtLeast(0L) else 0L)
+                        put("type", if (answered) "Завершён" else "Пропущен")
+                    }
+                    val history = try {
+                        JSONArray(prefs.getString("call_history", "[]") ?: "[]")
+                    } catch (_: Exception) {
+                        JSONArray()
+                    }
+                    history.put(0, entry)
+                    val limited = JSONArray()
+                    for (i in 0 until minOf(history.length(), 100)) limited.put(history.get(i))
+                    prefs.edit()
+                        .putString("call_history", limited.toString())
+                        .putString("last_call_status", "Телефон свободен")
+                        .remove("pending_number")
+                        .remove("pending_started")
+                        .remove("pending_answered")
+                        .apply()
+                } else {
+                    prefs.edit().putString("last_call_status", "Телефон свободен").apply()
+                }
+            }
+        }
+    }
+
+    private fun lookupContactName(context: Context, number: String): String? {
+        if (number.isBlank() ||
+            context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+        ) return null
+
+        return try {
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(number)
+            )
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 }
