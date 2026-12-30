@@ -59,8 +59,9 @@ class PhoneStateReceiver : BroadcastReceiver() {
                 if (started > 0L) {
                     val answered = prefs.getBoolean("pending_answered", false)
                     val direction = prefs.getString("pending_direction", "INCOMING") ?: "INCOMING"
-                    val expectedType = if (direction == "OUTGOING") CallLog.Calls.OUTGOING_TYPE else CallLog.Calls.INCOMING_TYPE
-                    val systemCall = readRecentSystemCall(context, started, now, expectedType)
+                    // Android's call log is authoritative for direction and final outcome.
+                    // Do not filter by our provisional direction: that is exactly what can be wrong.
+                    val systemCall = readRecentSystemCall(context, started, now)
                     val screenedAt = prefs.getLong("screened_incoming_time", 0L)
                     val screenedNumber = if (direction == "INCOMING" && screenedAt >= started - 120000L && screenedAt <= now + 120000L)
                         prefs.getString("screened_incoming_number", "") ?: "" else ""
@@ -72,10 +73,17 @@ class PhoneStateReceiver : BroadcastReceiver() {
                         ?: lookupContactName(context, savedNumber)
                     val duration = systemCall?.duration?.takeIf { it > 0L }
                         ?: if (answered) ((now - started) / 1000L).coerceAtLeast(0L) else 0L
-                    val callType = when {
-                        direction == "OUTGOING" -> "Исходящий"
-                        answered -> "Завершён"
-                        else -> "Пропущен"
+                    val callType = when (systemCall?.type) {
+                        CallLog.Calls.OUTGOING_TYPE -> "Исходящий"
+                        CallLog.Calls.INCOMING_TYPE -> "Завершён"
+                        CallLog.Calls.MISSED_TYPE -> "Пропущен"
+                        CallLog.Calls.REJECTED_TYPE -> "Отклонён"
+                        CallLog.Calls.BLOCKED_TYPE -> "Заблокирован"
+                        else -> when {
+                            direction == "OUTGOING" -> "Исходящий"
+                            answered -> "Завершён"
+                            else -> "Пропущен"
+                        }
                     }
                     val entry = JSONObject().apply {
                         put("number", savedNumber)
@@ -115,14 +123,30 @@ class PhoneStateReceiver : BroadcastReceiver() {
 
     private data class SystemCall(val id: Long, val number: String, val name: String, val duration: Long, val type: Int)
 
-    private fun readRecentSystemCall(context: Context, started: Long, ended: Long, expectedType: Int): SystemCall? {
+    private fun readRecentSystemCall(context: Context, started: Long, ended: Long): SystemCall? {
         if (context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return null
         return try {
-            val columns = arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DURATION, CallLog.Calls.TYPE)
-            val selection = CallLog.Calls.DATE + " >= ? AND " + CallLog.Calls.DATE + " <= ? AND " + CallLog.Calls.TYPE + " = ?"
-            val args = arrayOf((started - 120000L).toString(), (ended + 120000L).toString(), expectedType.toString())
+            val columns = arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DURATION, CallLog.Calls.TYPE, CallLog.Calls.DATE)
+            val selection = CallLog.Calls.DATE + " >= ? AND " + CallLog.Calls.DATE + " <= ?"
+            val args = arrayOf((started - 120000L).toString(), (ended + 120000L).toString())
             context.contentResolver.query(CallLog.Calls.CONTENT_URI, columns, selection, args, CallLog.Calls.DATE + " DESC")?.use { cursor ->
-                if (cursor.moveToFirst()) SystemCall(cursor.getLong(0), cursor.getString(1) ?: "", cursor.getString(2) ?: "", cursor.getLong(3), cursor.getInt(4)) else null
+                var best: SystemCall? = null
+                var bestDistance = Long.MAX_VALUE
+                while (cursor.moveToNext()) {
+                    val timestamp = cursor.getLong(5)
+                    val distance = kotlin.math.abs(timestamp - started)
+                    if (distance < bestDistance) {
+                        bestDistance = distance
+                        best = SystemCall(
+                            cursor.getLong(0),
+                            cursor.getString(1) ?: "",
+                            cursor.getString(2) ?: "",
+                            cursor.getLong(3),
+                            cursor.getInt(4)
+                        )
+                    }
+                }
+                best
             }
         } catch (_: Exception) { null }
     }
