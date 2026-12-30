@@ -3,6 +3,7 @@ package com.recorderone
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.app.role.RoleManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
 import androidx.activity.ComponentActivity
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private var permissionGranted by mutableStateOf(false)
     private var contactsPermissionGranted by mutableStateOf(false)
     private var callLogPermissionGranted by mutableStateOf(false)
+    private var callScreeningRoleHeld by mutableStateOf(false)
     private var callStatus by mutableStateOf("Ожидание телефонного события")
     private var callHistory by mutableStateOf(emptyList<CallEntry>())
     private lateinit var telephonyManager: TelephonyManager
@@ -61,6 +63,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private val callScreeningRoleLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            updateCallScreeningRoleState()
+        }
 
     private val phonePermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -86,6 +93,7 @@ class MainActivity : ComponentActivity() {
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
         callLogPermissionGranted = hasPermission(Manifest.permission.READ_CALL_LOG)
+        updateCallScreeningRoleState()
         refreshCallHistory()
 
         setContent {
@@ -98,9 +106,11 @@ class MainActivity : ComponentActivity() {
                         permissionGranted = permissionGranted,
                         contactsPermissionGranted = contactsPermissionGranted,
                         callLogPermissionGranted = callLogPermissionGranted,
+                        callScreeningRoleHeld = callScreeningRoleHeld,
                         showCallLogPermissionOption = android.os.Build.VERSION.SDK_INT < 29,
                         callStatus = callStatus,
                         callHistory = callHistory,
+                        onEnableCallScreeningRole = { requestCallScreeningRole() },
                         onRequestPhonePermission = {
                             phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
                         },
@@ -113,6 +123,23 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun updateCallScreeningRoleState() {
+        callScreeningRoleHeld = if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            roleManager?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true
+        } else false
+    }
+
+    private fun requestCallScreeningRole() {
+        if (android.os.Build.VERSION.SDK_INT < 29) return
+        val roleManager = getSystemService(RoleManager::class.java) ?: return
+        if (roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) &&
+            !roleManager.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
+        ) {
+            callScreeningRoleLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
         }
     }
 
@@ -176,9 +203,11 @@ private fun RecorderHome(
     permissionGranted: Boolean,
     contactsPermissionGranted: Boolean,
     callLogPermissionGranted: Boolean,
+    callScreeningRoleHeld: Boolean,
     showCallLogPermissionOption: Boolean,
     callStatus: String,
     callHistory: List<CallEntry>,
+    onEnableCallScreeningRole: () -> Unit,
     onRequestPhonePermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
     onRequestCallLogPermission: () -> Unit
@@ -209,6 +238,16 @@ private fun RecorderHome(
                     } else {
                         Text("Доступ к состоянию телефона предоставлен.")
                     }
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        if (!callScreeningRoleHeld) {
+                            Button(onClick = onEnableCallScreeningRole) {
+                                Text("Включить определение номера")
+                            }
+                            Text("Android попросит назначить Recorder One приложением для проверки звонков. Это может заменить другое приложение с такой ролью.")
+                        } else {
+                            Text("Роль проверки звонков включена.")
+                        }
+                    }
                     if (!contactsPermissionGranted) {
                         Button(onClick = onRequestContactsPermission) {
                             Text("Разрешить имена из контактов")
@@ -224,7 +263,7 @@ private fun RecorderHome(
                     } else if (showCallLogPermissionOption && callLogPermissionGranted) {
                         Text("Доступ к системному журналу вызовов предоставлен.")
                     } else {
-                        Text("На Android 10 и новее используется системная служба определения номера; доступ к журналу вызовов не запрашивается.")
+                        Text("На Android 10 и новее определение номера через системную службу доступно после включения роли проверки звонков.")
                     }
                 }
             }
