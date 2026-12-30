@@ -36,6 +36,7 @@ class CallerScreeningService : CallScreeningService() {
                 .putLong("screened_incoming_time", now)
                 .putLong("pending_started", now)
                 .putString("pending_number", number)
+                .putString("pending_direction", "INCOMING")
                 .putBoolean("pending_answered", false)
                 .putString("call_history", limited.toString())
                 .apply()
