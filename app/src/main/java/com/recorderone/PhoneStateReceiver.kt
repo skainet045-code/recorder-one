@@ -35,12 +35,18 @@ class PhoneStateReceiver : BroadcastReceiver() {
                 edit.putString("last_call_status", "Входящий звонок").apply()
             }
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                if (prefs.getLong("pending_started", 0L) == 0L) {
-                    // OFFHOOK without a preceding RINGING event is treated as outgoing.
+                val previousStarted = prefs.getLong("pending_started", 0L)
+                val previousDirection = prefs.getString("pending_direction", "") ?: ""
+                // A stale incoming marker must not turn a new outgoing attempt into a missed call.
+                val staleIncoming = previousDirection == "INCOMING" &&
+                    previousStarted > 0L && now - previousStarted > 10 * 60 * 1000L
+                if (previousStarted == 0L || staleIncoming) {
+                    // OFFHOOK without a recent RINGING event is treated as outgoing.
                     prefs.edit()
                         .putLong("pending_started", now)
                         .putString("pending_direction", "OUTGOING")
                         .putString("pending_number", "")
+                        .putBoolean("pending_answered", false)
                         .apply()
                 }
                 prefs.edit()
