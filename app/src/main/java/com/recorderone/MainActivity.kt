@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
     private var callScreeningRoleHeld by mutableStateOf(false)
     private var callStatus by mutableStateOf("Ожидание телефонного события")
     private var callHistory by mutableStateOf(emptyList<CallEntry>())
+    private var systemCallLogAvailable by mutableStateOf(false)
     private lateinit var telephonyManager: TelephonyManager
 
     private val phoneStateListener = object : PhoneStateListener() {
@@ -112,6 +113,7 @@ class MainActivity : ComponentActivity() {
                         showCallLogPermissionOption = android.os.Build.VERSION.SDK_INT < 29,
                         callStatus = callStatus,
                         callHistory = callHistory,
+                        systemCallLogAvailable = systemCallLogAvailable,
                         onEnableCallScreeningRole = { requestCallScreeningRole() },
                         onRequestPhonePermission = {
                             phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
@@ -161,16 +163,13 @@ class MainActivity : ComponentActivity() {
     // Reconcile the app journal with Android's own call log whenever the app opens.
     // This is a fallback for devices that do not deliver PHONE_STATE broadcasts
     // reliably to background receivers.
-    private fun syncSystemCallLog() {
-        if (!hasPermission(Manifest.permission.READ_CALL_LOG)) return
+    private fun syncSystemCallLog(): Boolean {
+        if (!hasPermission(Manifest.permission.READ_CALL_LOG)) return false
         try {
+            // Android/Samsung call log is the single source of truth.
+            // Do not mix provisional PHONE_STATE guesses into displayed history.
             val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
-            val existing = JSONArray(prefs.getString("call_history", "[]") ?: "[]")
-            val merged = mutableListOf<JSONObject>()
-            for (i in 0 until existing.length()) {
-                existing.optJSONObject(i)?.let { merged.add(it) }
-            }
-
+            val systemEntries = mutableListOf<JSONObject>()
             val columns = arrayOf(
                 CallLog.Calls.NUMBER,
                 CallLog.Calls.CACHED_NAME,
@@ -179,13 +178,14 @@ class MainActivity : ComponentActivity() {
                 CallLog.Calls.TYPE,
                 CallLog.Calls._ID
             )
-            contentResolver.query(
+            val queried = contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
                 columns,
                 null,
                 null,
                 CallLog.Calls.DATE + " DESC"
-            )?.use { cursor ->
+            ) ?: return false
+            queried.use { cursor ->
                 val numberIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.NUMBER)
                 val nameIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.CACHED_NAME)
                 val dateIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.DATE)
@@ -208,36 +208,33 @@ class MainActivity : ComponentActivity() {
                         CallLog.Calls.BLOCKED_TYPE -> "Заблокирован"
                         else -> null
                     } ?: continue
-
-                    val entry = JSONObject().apply {
+                    systemEntries.add(JSONObject().apply {
                         put("number", number)
                         put("name", name)
                         put("timestamp", timestamp)
                         put("durationSeconds", duration)
                         put("type", label)
                         put("systemCallId", systemCallId)
-                    }
-                    // Use Android's stable row ID; never merge calls by number/time.
-                    val duplicateIndex = merged.indexOfFirst { old ->
-                        old.optLong("systemCallId", -1L) == systemCallId
-                    }
-                    if (duplicateIndex >= 0) merged.removeAt(duplicateIndex)
-                    merged.add(entry)
+                    })
                     count++
                 }
             }
-
-            merged.sortByDescending { it.optLong("timestamp") }
+            systemEntries.sortByDescending { it.optLong("timestamp") }
             val result = JSONArray()
-            for (entry in merged.take(100)) result.put(entry)
+            for (entry in systemEntries.take(100)) result.put(entry)
             prefs.edit().putString("call_history", result.toString()).apply()
+            true
         } catch (_: Exception) {
-            // Keep the existing in-app journal if Android denies call-log access.
+            false
         }
     }
 
     private fun refreshCallHistory() {
-        syncSystemCallLog()
+        systemCallLogAvailable = syncSystemCallLog()
+        if (!systemCallLogAvailable) {
+            callHistory = emptyList()
+            return
+        }
         val raw = getSharedPreferences("recorder_one", MODE_PRIVATE)
             .getString("call_history", "[]") ?: "[]"
         val result = mutableListOf<CallEntry>()
@@ -289,6 +286,7 @@ private fun RecorderHome(
     showCallLogPermissionOption: Boolean,
     callStatus: String,
     callHistory: List<CallEntry>,
+    systemCallLogAvailable: Boolean,
     onEnableCallScreeningRole: () -> Unit,
     onRequestPhonePermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
@@ -364,6 +362,11 @@ private fun RecorderHome(
         }
         item {
             Text("Последние звонки", style = MaterialTheme.typography.titleLarge)
+            if (!systemCallLogAvailable) {
+                Text("Нет доступа к системному журналу вызовов Android. История не показана, чтобы не отображать неточные статусы.")
+            } else {
+                Text("Источник: системный журнал Android / Samsung «Телефон».")
+            }
         }
         if (callHistory.isEmpty()) {
             item { Text("Здесь появятся звонки после проверки на устройстве.") }
