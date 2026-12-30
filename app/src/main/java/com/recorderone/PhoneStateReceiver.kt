@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.CallLog
 import android.provider.ContactsContract
 import android.telephony.TelephonyManager
 import org.json.JSONArray
@@ -44,15 +45,18 @@ class PhoneStateReceiver : BroadcastReceiver() {
             TelephonyManager.EXTRA_STATE_IDLE -> {
                 val started = prefs.getLong("pending_started", 0L)
                 if (started > 0L) {
-                    val savedNumber = prefs.getString("pending_number", "") ?: ""
                     val answered = prefs.getBoolean("pending_answered", false)
-                    val displayName = lookupContactName(context, savedNumber)
+                    val systemCall = readRecentSystemCall(context, started, now)
+                    val savedNumber = systemCall?.number?.takeIf { it.isNotBlank() }
+                        ?: (prefs.getString("pending_number", "") ?: "")
+                    val displayName = systemCall?.name?.takeIf { it.isNotBlank() }
+                        ?: lookupContactName(context, savedNumber)
                     val entry = JSONObject().apply {
                         put("number", savedNumber)
                         put("name", displayName ?: "")
                         put("timestamp", started)
-                        put("durationSeconds", if (answered) ((now - started) / 1000L).coerceAtLeast(0L) else 0L)
-                        put("type", if (answered) "Завершён" else "Пропущен")
+                        put("durationSeconds", systemCall?.duration ?: if (answered) ((now - started) / 1000L).coerceAtLeast(0L) else 0L)
+                        put("type", if (systemCall?.type == CallLog.Calls.MISSED_TYPE || !answered) "Пропущен" else "Завершён")
                     }
                     val history = try {
                         JSONArray(prefs.getString("call_history", "[]") ?: "[]")
@@ -76,6 +80,19 @@ class PhoneStateReceiver : BroadcastReceiver() {
         }
     }
 
+    private data class SystemCall(val number: String, val name: String, val duration: Long, val type: Int)
+
+    private fun readRecentSystemCall(context: Context, started: Long, ended: Long): SystemCall? {
+        if (context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return null
+        return try {
+            val columns = arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DURATION, CallLog.Calls.TYPE)
+            val selection = CallLog.Calls.DATE + " >= ? AND " + CallLog.Calls.DATE + " <= ?"
+            val args = arrayOf((started - 120000L).toString(), (ended + 120000L).toString())
+            context.contentResolver.query(CallLog.Calls.CONTENT_URI, columns, selection, args, CallLog.Calls.DATE + " DESC")?.use { cursor ->
+                if (cursor.moveToFirst()) SystemCall(cursor.getString(0) ?: "", cursor.getString(1) ?: "", cursor.getLong(2), cursor.getInt(3)) else null
+            }
+        } catch (_: Exception) { null }
+    }
     private fun lookupContactName(context: Context, number: String): String? {
         if (number.isBlank() ||
             context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
