@@ -68,8 +68,11 @@ class PhoneStateReceiver : BroadcastReceiver() {
                         put("number", savedNumber)
                         put("name", displayName ?: "")
                         put("timestamp", started)
-                        put("durationSeconds", systemCall?.duration ?: if (answered) ((now - started) / 1000L).coerceAtLeast(0L) else 0L)
-                        put("type", if (systemCall?.type == CallLog.Calls.MISSED_TYPE || !answered) "Пропущен" else "Завершён")
+                        put("durationSeconds", systemCall?.takeIf { it.type == CallLog.Calls.INCOMING_TYPE && it.duration > 0L }?.duration
+                            ?: if (answered) ((now - started) / 1000L).coerceAtLeast(0L) else 0L)
+                        // OFFHOOK is authoritative for whether the user answered.
+                        // A nearby older call-log row must not mark an answered call missed.
+                        put("type", if (answered) "Завершён" else "Пропущен")
                     }
                     val history = try {
                         JSONArray(prefs.getString("call_history", "[]") ?: "[]")
@@ -81,7 +84,12 @@ class PhoneStateReceiver : BroadcastReceiver() {
                     val updatedHistory = JSONArray()
                     for (i in 0 until history.length()) {
                         val oldEntry = history.optJSONObject(i)
-                        if (oldEntry?.optLong("timestamp", -1L) != started) {
+                        val oldTimestamp = oldEntry?.optLong("timestamp", -1L) ?: -1L
+                        val sameIncomingCall = oldEntry != null &&
+                            oldEntry.optString("type") == "Входящий" &&
+                            oldTimestamp in (started - 120000L)..(now + 120000L) &&
+                            (savedNumber.isBlank() || oldEntry.optString("number") == savedNumber)
+                        if (!sameIncomingCall) {
                             updatedHistory.put(history.get(i))
                         }
                     }
