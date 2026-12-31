@@ -3,6 +3,10 @@ package com.recorderone
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
 import android.app.role.RoleManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
@@ -44,6 +48,7 @@ import java.util.Date
 import java.util.Locale
 
 data class CallEntry(val title: String, val details: String)
+data class AudioEntry(val id: Long, val title: String, val details: String, val uri: Uri)
 
 class MainActivity : ComponentActivity() {
     private var permissionGranted by mutableStateOf(false)
@@ -51,6 +56,8 @@ class MainActivity : ComponentActivity() {
     private var callScreeningRoleHeld by mutableStateOf(false)
     private var callStatus by mutableStateOf("Ожидание телефонного события")
     private var callHistory by mutableStateOf(emptyList<CallEntry>())
+    private var audioPermissionGranted by mutableStateOf(false)
+    private var audioEntries by mutableStateOf(emptyList<AudioEntry>())
     private lateinit var telephonyManager: TelephonyManager
 
     private val phoneStateListener = object : PhoneStateListener() {
@@ -75,6 +82,12 @@ class MainActivity : ComponentActivity() {
             if (granted) startCallStateMonitoring()
         }
 
+    private val audioPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            audioPermissionGranted = granted
+            if (granted) refreshAudioLibrary()
+        }
+
     private val contactsPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             contactsPermissionGranted = granted
@@ -86,8 +99,10 @@ class MainActivity : ComponentActivity() {
         telephonyManager = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
+        audioPermissionGranted = hasPermission(audioReadPermission())
         updateCallScreeningRoleState()
         refreshCallHistory()
+        if (audioPermissionGranted) refreshAudioLibrary()
 
         setContent {
             MaterialTheme {
@@ -101,10 +116,16 @@ class MainActivity : ComponentActivity() {
                         callScreeningRoleHeld = callScreeningRoleHeld,
                         callStatus = callStatus,
                         callHistory = callHistory,
+                        audioPermissionGranted = audioPermissionGranted,
+                        audioEntries = audioEntries,
                         onEnableCallScreeningRole = { requestCallScreeningRole() },
                         onRequestPhonePermission = {
                             phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
                         },
+                        onRequestAudioPermission = {
+                            audioPermissionLauncher.launch(audioReadPermission())
+                        },
+                        onPlayAudio = { entry -> playAudio(entry) },
                         onRequestContactsPermission = {
                             contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                         }
@@ -138,9 +159,69 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
+        audioPermissionGranted = hasPermission(audioReadPermission())
         updateCallScreeningRoleState()
         refreshCallHistory()
+        if (audioPermissionGranted) refreshAudioLibrary()
         if (permissionGranted) startCallStateMonitoring()
+    }
+
+    private fun audioReadPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) "android.permission.READ_MEDIA_AUDIO"
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun refreshAudioLibrary() {
+        if (!hasPermission(audioReadPermission())) {
+            audioEntries = emptyList()
+            return
+        }
+        val found = mutableListOf<AudioEntry>()
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DATE_ADDED
+        )
+        val selection = if (Build.VERSION.SDK_INT >= 29) {
+            "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
+        } else null
+        val selectionArgs = if (selection != null) arrayOf("%Recordings/Call%") else null
+        try {
+            contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: "Аудиозапись"
+                    val durationMs = cursor.getLong(durationCol)
+                    val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                        .format(Date(cursor.getLong(dateCol) * 1000L))
+                    val duration = durationMs / 1000L
+                    val length = "%d:%02d".format(duration / 60, duration % 60)
+                    val uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id.toString())
+                    found.add(AudioEntry(id, name, "$date · $length", uri))
+                }
+            }
+        } catch (_: Exception) { }
+        audioEntries = found
+    }
+
+    private fun playAudio(entry: AudioEntry) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(entry.uri, "audio/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (_: Exception) { }
     }
 
     private fun refreshCallHistory() {
@@ -203,9 +284,13 @@ private fun RecorderHome(
     callScreeningRoleHeld: Boolean,
     callStatus: String,
     callHistory: List<CallEntry>,
+    audioPermissionGranted: Boolean,
+    audioEntries: List<AudioEntry>,
     onEnableCallScreeningRole: () -> Unit,
     onRequestPhonePermission: () -> Unit,
-    onRequestContactsPermission: () -> Unit
+    onRequestContactsPermission: () -> Unit,
+    onRequestAudioPermission: () -> Unit,
+    onPlayAudio: (AudioEntry) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(20.dp),
@@ -263,6 +348,39 @@ private fun RecorderHome(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text("Запись разговоров пока не включена. Журнал звонков и аудиозаписи будут связываться отдельно.")
+                }
+            }
+        }
+        item {
+            Card {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Библиотека записей", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Поиск аудиофайлов Samsung в папке Recordings/Call. Это доступ к уже созданным файлам, а не запись телефонного разговора.")
+                    if (!audioPermissionGranted) {
+                        Button(onClick = onRequestAudioPermission) {
+                            Text("Разрешить доступ к аудиозаписям")
+                        }
+                    } else if (audioEntries.isEmpty()) {
+                        Text("Записи в папке Recordings/Call пока не найдены.")
+                    }
+                }
+            }
+        }
+        if (audioPermissionGranted) {
+            items(audioEntries, key = { "audio_${it.id}" }) { entry ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(entry.title, style = MaterialTheme.typography.titleSmall)
+                            Text(entry.details, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Button(onClick = { onPlayAudio(entry) }) { Text("Слушать") }
+                    }
                 }
             }
         }
