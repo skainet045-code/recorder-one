@@ -168,7 +168,8 @@ class MainActivity : ComponentActivity() {
                         else -> "длительность не определена"
                     }
                 }
-                result.add(CallEntry(title, type + " · " + time + " · " + durationText))
+                val displayType = if (type == "Принят") "Входящий" else type
+                result.add(CallEntry(title, displayType + " · " + time + " · " + durationText))
             }
         } catch (_: Exception) { }
         callHistory = result
