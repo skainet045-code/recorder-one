@@ -27,6 +27,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,7 +43,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class CallEntry(val title: String, val details: String)
+data class CallEntry(val callId: Long, val title: String, val details: String, val note: String)
 
 class MainActivity : ComponentActivity() {
     private var permissionGranted by mutableStateOf(false)
@@ -100,6 +101,7 @@ class MainActivity : ComponentActivity() {
                         callScreeningRoleHeld = callScreeningRoleHeld,
                         callStatus = callStatus,
                         callHistory = callHistory,
+                        onSaveNote = { callId, note -> saveCallNote(callId, note) },
                         onEnableCallScreeningRole = { requestCallScreeningRole() },
                         onRequestPhonePermission = {
                             phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
@@ -142,7 +144,17 @@ class MainActivity : ComponentActivity() {
         if (permissionGranted) startCallStateMonitoring()
     }
 
+    private fun saveCallNote(callId: Long, note: String) {
+        val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
+        val notes = try { JSONObject(prefs.getString("call_notes", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        if (note.isBlank()) notes.remove(callId.toString()) else notes.put(callId.toString(), note)
+        prefs.edit().putString("call_notes", notes.toString()).apply()
+        refreshCallHistory()
+    }
+
     private fun refreshCallHistory() {
+        val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
+        val notes = try { JSONObject(prefs.getString("call_notes", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
         val raw = getSharedPreferences("recorder_one", MODE_PRIVATE)
             .getString("call_history", "[]") ?: "[]"
         val result = mutableListOf<CallEntry>()
@@ -169,7 +181,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val displayType = if (type == "Принят") "Входящий" else type
-                result.add(CallEntry(title, displayType + " · " + time + " · " + durationText))
+                val callId = item.optLong("callId", item.optLong("timestamp"))
+                result.add(CallEntry(callId, title, displayType + " · " + time + " · " + durationText, notes.optString(callId.toString(), "")))
             }
         } catch (_: Exception) { }
         callHistory = result
@@ -202,6 +215,7 @@ private fun RecorderHome(
     callScreeningRoleHeld: Boolean,
     callStatus: String,
     callHistory: List<CallEntry>,
+    onSaveNote: (Long, String) -> Unit,
     onEnableCallScreeningRole: () -> Unit,
     onRequestPhonePermission: () -> Unit,
     onRequestContactsPermission: () -> Unit
@@ -276,12 +290,7 @@ private fun RecorderHome(
             item { Text("Здесь появятся звонки после проверки на устройстве.") }
         } else {
             items(callHistory) { entry ->
-                Card {
-                    Column(Modifier.padding(14.dp)) {
-                        Text(entry.title, style = MaterialTheme.typography.titleMedium)
-                        Text(entry.details, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+                CallHistoryCard(entry = entry, onSaveNote = onSaveNote)
             }
         }
         item {
@@ -298,6 +307,31 @@ private fun RecorderHome(
                     Text("Модель: " + android.os.Build.MODEL)
                     Text("Скрытые номера и некоторые типы вызовов Android может не передавать сторонним приложениям.")
                 }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun CallHistoryCard(entry: CallEntry, onSaveNote: (Long, String) -> Unit) {
+    var note by androidx.compose.runtime.remember(entry.callId, entry.note) {
+        mutableStateOf(entry.note)
+    }
+    Card {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(entry.title, style = MaterialTheme.typography.titleMedium)
+            Text(entry.details, style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                modifier = Modifier.fillMaxSize(),
+                label = { Text("Заметка к звонку") },
+                placeholder = { Text("О чём договорились, кому перезвонить…") },
+                minLines = 2
+            )
+            Button(onClick = { onSaveNote(entry.callId, note) }) {
+                Text("Сохранить заметку")
             }
         }
     }
