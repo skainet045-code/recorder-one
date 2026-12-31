@@ -125,6 +125,7 @@ class MainActivity : ComponentActivity() {
                         onRequestAudioPermission = {
                             audioPermissionLauncher.launch(audioReadPermission())
                         },
+                        onRefreshAudioLibrary = { refreshAudioLibrary() },
                         onPlayAudio = { entry -> playAudio(entry) },
                         onRequestContactsPermission = {
                             contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
@@ -183,9 +184,22 @@ class MainActivity : ComponentActivity() {
             MediaStore.Audio.Media.DATE_ADDED
         )
         val selection = if (Build.VERSION.SDK_INT >= 29) {
-            "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
-        } else null
-        val selectionArgs = if (selection != null) arrayOf("%Recordings/Call%") else null
+            "(${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR " +
+                "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR " +
+                "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR " +
+                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR " +
+                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR " +
+                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?)"
+        } else {
+            "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR " +
+                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR " +
+                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?"
+        }
+        val selectionArgs = if (Build.VERSION.SDK_INT >= 29) {
+            arrayOf("%Call%", "%Recordings%", "%Звон%", "%call%", "%recording%", "%звон%")
+        } else {
+            arrayOf("%call%", "%recording%", "%звон%")
+        }
         try {
             contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -290,6 +304,7 @@ private fun RecorderHome(
     onRequestPhonePermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
     onRequestAudioPermission: () -> Unit,
+    onRefreshAudioLibrary: () -> Unit,
     onPlayAudio: (AudioEntry) -> Unit
 ) {
     LazyColumn(
@@ -356,13 +371,18 @@ private fun RecorderHome(
                 Column(Modifier.padding(16.dp)) {
                     Text("Библиотека записей", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(8.dp))
-                    Text("Поиск аудиофайлов Samsung в папке Recordings/Call. Это доступ к уже созданным файлам, а не запись телефонного разговора.")
+                    Text("Поиск готовых аудиофайлов в папках звонков и Recordings, а также по названию файла. Это доступ к уже созданным файлам, а не запись телефонного разговора.")
                     if (!audioPermissionGranted) {
                         Button(onClick = onRequestAudioPermission) {
                             Text("Разрешить доступ к аудиозаписям")
                         }
-                    } else if (audioEntries.isEmpty()) {
-                        Text("Записи в папке Recordings/Call пока не найдены.")
+                    } else {
+                        Button(onClick = onRefreshAudioLibrary) {
+                            Text("Обновить библиотеку")
+                        }
+                        if (audioEntries.isEmpty()) {
+                            Text("Подходящие аудиозаписи пока не найдены.")
+                        }
                     }
                 }
             }
