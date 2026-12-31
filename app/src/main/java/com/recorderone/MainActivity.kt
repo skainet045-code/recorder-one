@@ -181,6 +181,7 @@ class MainActivity : ComponentActivity() {
         }
         audioLibraryStatus = "Идёт поиск аудиофайлов…"
         val found = mutableListOf<AudioEntry>()
+        var totalAudioFiles = 0
         val projection = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.DISPLAY_NAME,
@@ -205,14 +206,9 @@ class MainActivity : ComponentActivity() {
                 val pathCol = if (Build.VERSION.SDK_INT >= 29)
                     cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH) else -1
                 while (cursor.moveToNext()) {
-                    val name = cursor.getString(nameCol) ?: "Аудиозапись"
-                    val path = if (pathCol >= 0) cursor.getString(pathCol) ?: "" else ""
-                    val searchable = (name + " " + path).lowercase(Locale.ROOT)
-                    val likelyRecording = listOf(
-                        "call", "record", "recording", "звон", "телефон",
-                        "вызов", "разговор", "phone", "voice"
-                    ).any { searchable.contains(it) }
-                    if (!likelyRecording) continue
+                    totalAudioFiles++
+                    if (found.size >= 200) continue
+                    val name = cursor.getString(nameCol) ?: "Аудиофайл"
                     val id = cursor.getLong(idCol)
                     val durationMs = cursor.getLong(durationCol)
                     val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
@@ -220,7 +216,9 @@ class MainActivity : ComponentActivity() {
                     val duration = durationMs / 1000L
                     val length = "%d:%02d".format(duration / 60, duration % 60)
                     val uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id.toString())
-                    found.add(AudioEntry(id, name, "$date · $length", uri))
+                    val path = if (pathCol >= 0) cursor.getString(pathCol).orEmpty() else ""
+                    val details = listOf(date, length, path.trimEnd('/')).filter { it.isNotBlank() }.joinToString(" · ")
+                    found.add(AudioEntry(id, name, details, uri))
                 }
             } ?: run {
                 audioEntries = emptyList()
@@ -228,10 +226,10 @@ class MainActivity : ComponentActivity() {
                 return
             }
             audioEntries = found
-            audioLibraryStatus = if (found.isEmpty()) {
-                "Проверка завершена: аудиофайлы найдены не были по именам или папкам записей. Это не подтверждает отсутствие файлов в других местах."
+            audioLibraryStatus = if (totalAudioFiles == 0) {
+                "Android не обнаружил аудиофайлы в общей медиатеке. Файлы в закрытых папках приложений могут быть недоступны."
             } else {
-                "Найдено подходящих аудиофайлов: ${found.size}."
+                "Android обнаружил аудиофайлов: ${totalAudioFiles}. Показаны последние ${found.size}. Это все аудиофайлы, не только записи звонков."
             }
         } catch (e: Exception) {
             audioEntries = emptyList()
