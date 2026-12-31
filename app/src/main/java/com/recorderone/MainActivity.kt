@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -89,6 +90,26 @@ class MainActivity : ComponentActivity() {
             if (granted) refreshAudioLibrary()
         }
 
+    private val recordingFolderLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                val treeUri = result.data?.data
+                if (treeUri != null) {
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            treeUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                        getSharedPreferences("recorder_one", MODE_PRIVATE)
+                            .edit().putString("recordings_tree_uri", treeUri.toString()).apply()
+                        loadRecordingFolder(treeUri)
+                    } catch (e: Exception) {
+                        audioLibraryStatus = "Не удалось открыть папку: ${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+            }
+        }
+
     private val contactsPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             contactsPermissionGranted = granted
@@ -128,6 +149,7 @@ class MainActivity : ComponentActivity() {
                             audioPermissionLauncher.launch(audioReadPermission())
                         },
                         onRefreshAudioLibrary = { refreshAudioLibrary() },
+                        onChooseRecordingFolder = { chooseRecordingFolder() },
                         onPlayAudio = { entry -> playAudio(entry) },
                         onRequestContactsPermission = {
                             contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
@@ -237,6 +259,52 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun chooseRecordingFolder() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        recordingFolderLauncher.launch(intent)
+    }
+
+    private fun loadRecordingFolder(treeUri: Uri) {
+        audioLibraryStatus = "Поиск файлов в выбранной папке…"
+        val found = mutableListOf<AudioEntry>()
+        try {
+            val root = DocumentFile.fromTreeUri(this, treeUri)
+                ?: throw IllegalStateException("Папка недоступна")
+            fun scan(folder: DocumentFile, depth: Int) {
+                if (depth > 5 || found.size >= 300) return
+                folder.listFiles().forEach { file ->
+                    if (found.size >= 300) return
+                    if (file.isDirectory) {
+                        scan(file, depth + 1)
+                    } else {
+                        val name = file.name ?: "Аудиофайл"
+                        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                        val audio = file.type?.startsWith("audio/") == true ||
+                            ext in setOf("m4a", "mp3", "aac", "amr", "wav", "ogg", "3gp", "opus", "flac")
+                        if (audio) {
+                            val modified = if (file.lastModified() > 0)
+                                SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(file.lastModified()))
+                                else "Дата неизвестна"
+                            val details = "$modified · ${file.parentFile?.name ?: "Выбранная папка"}"
+                            found.add(AudioEntry(file.uri.toString().hashCode().toLong(), name, details, file.uri))
+                        }
+                    }
+                }
+            }
+            scan(root, 0)
+            audioEntries = found
+            audioLibraryStatus = if (found.isEmpty())
+                "В выбранной папке и её подпапках аудиофайлы не найдены. Попробуйте выбрать другую папку."
+            else "В выбранной папке найдено аудиофайлов: ${found.size}."
+        } catch (e: Exception) {
+            audioEntries = emptyList()
+            audioLibraryStatus = "Ошибка чтения папки: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
     private fun playAudio(entry: AudioEntry) {
         try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -314,7 +382,7 @@ private fun RecorderHome(
     onRequestPhonePermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
     onRequestAudioPermission: () -> Unit,
-    onRefreshAudioLibrary: () -> Unit,
+    onRefreshAudioLibrary: () -> Unit,\n    onChooseRecordingFolder: () -> Unit,
     onPlayAudio: (AudioEntry) -> Unit
 ) {
     LazyColumn(
