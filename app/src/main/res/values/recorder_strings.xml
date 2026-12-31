@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recorder_accessibility_description">Служба нужна для автоматической записи звука с микрофона во время телефонного разговора. Содержимое экрана не читается.</string>
+</resources>
