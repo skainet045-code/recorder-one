@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
     private var audioEntries by mutableStateOf(emptyList<AudioEntry>())
     private var audioLibraryStatus by mutableStateOf("Библиотека ещё не проверялась")
     private var recordingFolderUri by mutableStateOf<Uri?>(null)
+    private var recordingFolderName by mutableStateOf("Папка не выбрана")
     private lateinit var telephonyManager: TelephonyManager
 
     private val phoneStateListener = object : PhoneStateListener() {
@@ -102,6 +103,7 @@ class MainActivity : ComponentActivity() {
                             Intent.FLAG_GRANT_READ_URI_PERMISSION
                         )
                         recordingFolderUri = treeUri
+                        recordingFolderName = DocumentFile.fromTreeUri(this, treeUri)?.name ?: "Выбранная папка"
                         getSharedPreferences("recorder_one", MODE_PRIVATE)
                             .edit().putString("recordings_tree_uri", treeUri.toString()).apply()
                         loadRecordingFolder(treeUri)
@@ -131,6 +133,7 @@ class MainActivity : ComponentActivity() {
             .getString("recordings_tree_uri", null)?.let { savedUri ->
                 try {
                     recordingFolderUri = Uri.parse(savedUri)
+                    recordingFolderName = DocumentFile.fromTreeUri(this, recordingFolderUri!!)?.name ?: "Выбранная папка"
                     loadRecordingFolder(recordingFolderUri!!)
                 } catch (_: Exception) {
                     audioLibraryStatus = "Сохранённая папка недоступна. Выберите её заново."
@@ -152,6 +155,7 @@ class MainActivity : ComponentActivity() {
                         audioPermissionGranted = audioPermissionGranted,
                         audioEntries = audioEntries,
                         audioLibraryStatus = audioLibraryStatus,
+                        recordingFolderName = recordingFolderName,
                         onEnableCallScreeningRole = { requestCallScreeningRole() },
                         onRequestPhonePermission = {
                             phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
@@ -161,6 +165,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onRefreshAudioLibrary = { refreshAudioLibraryOrFolder() },
                         onChooseRecordingFolder = { chooseRecordingFolder() },
+                        onClearRecordingFolder = { clearRecordingFolder() },
                         onPlayAudio = { entry -> playAudio(entry) },
                         onRequestContactsPermission = {
                             contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
@@ -269,6 +274,16 @@ class MainActivity : ComponentActivity() {
             audioEntries = emptyList()
             audioLibraryStatus = "Ошибка поиска аудио: ${e.javaClass.simpleName}: ${e.message ?: "без подробностей"}"
         }
+    }
+
+    private fun clearRecordingFolder() {
+        getSharedPreferences("recorder_one", MODE_PRIVATE).edit().remove("recordings_tree_uri").apply()
+        recordingFolderUri?.let { uri ->
+            try { contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
+        }
+        recordingFolderUri = null
+        recordingFolderName = "Папка не выбрана"
+        refreshAudioLibrary()
     }
 
     private fun refreshAudioLibraryOrFolder() {
@@ -396,12 +411,14 @@ private fun RecorderHome(
     audioPermissionGranted: Boolean,
     audioEntries: List<AudioEntry>,
     audioLibraryStatus: String,
+    recordingFolderName: String,
     onEnableCallScreeningRole: () -> Unit,
     onRequestPhonePermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
     onRequestAudioPermission: () -> Unit,
     onRefreshAudioLibrary: () -> Unit,
     onChooseRecordingFolder: () -> Unit,
+    onClearRecordingFolder: () -> Unit,
     onPlayAudio: (AudioEntry) -> Unit
 ) {
     LazyColumn(
@@ -469,8 +486,14 @@ private fun RecorderHome(
                     Text("Библиотека записей", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(8.dp))
                     Text("Поиск готовых аудиофайлов в папках звонков и Recordings, а также по названию файла. Это доступ к уже созданным файлам, а не запись телефонного разговора.")
+                    Text("Выбранная папка: $recordingFolderName")
                     Button(onClick = onChooseRecordingFolder) {
                         Text("Выбрать папку с записями")
+                    }
+                    if (recordingFolderName != "Папка не выбрана") {
+                        Button(onClick = onClearRecordingFolder) {
+                            Text("Сбросить папку и показать все аудио")
+                        }
                     }
                     if (!audioPermissionGranted) {
                         Button(onClick = onRequestAudioPermission) {
