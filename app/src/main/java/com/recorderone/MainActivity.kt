@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
     private var audioPermissionGranted by mutableStateOf(false)
     private var audioEntries by mutableStateOf(emptyList<AudioEntry>())
     private var audioLibraryStatus by mutableStateOf("Библиотека ещё не проверялась")
+    private var recordingFolderUri by mutableStateOf<Uri?>(null)
     private lateinit var telephonyManager: TelephonyManager
 
     private val phoneStateListener = object : PhoneStateListener() {
@@ -100,6 +101,7 @@ class MainActivity : ComponentActivity() {
                             treeUri,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION
                         )
+                        recordingFolderUri = treeUri
                         getSharedPreferences("recorder_one", MODE_PRIVATE)
                             .edit().putString("recordings_tree_uri", treeUri.toString()).apply()
                         loadRecordingFolder(treeUri)
@@ -125,6 +127,15 @@ class MainActivity : ComponentActivity() {
         updateCallScreeningRoleState()
         refreshCallHistory()
         if (audioPermissionGranted) refreshAudioLibrary()
+        getSharedPreferences("recorder_one", MODE_PRIVATE)
+            .getString("recordings_tree_uri", null)?.let { savedUri ->
+                try {
+                    recordingFolderUri = Uri.parse(savedUri)
+                    loadRecordingFolder(recordingFolderUri!!)
+                } catch (_: Exception) {
+                    audioLibraryStatus = "Сохранённая папка недоступна. Выберите её заново."
+                }
+            }
 
         setContent {
             MaterialTheme {
@@ -148,7 +159,7 @@ class MainActivity : ComponentActivity() {
                         onRequestAudioPermission = {
                             audioPermissionLauncher.launch(audioReadPermission())
                         },
-                        onRefreshAudioLibrary = { refreshAudioLibrary() },
+                        onRefreshAudioLibrary = { refreshAudioLibraryOrFolder() },
                         onChooseRecordingFolder = { chooseRecordingFolder() },
                         onPlayAudio = { entry -> playAudio(entry) },
                         onRequestContactsPermission = {
@@ -257,6 +268,12 @@ class MainActivity : ComponentActivity() {
             audioEntries = emptyList()
             audioLibraryStatus = "Ошибка поиска аудио: ${e.javaClass.simpleName}: ${e.message ?: "без подробностей"}"
         }
+    }
+
+    private fun refreshAudioLibraryOrFolder() {
+        val folder = recordingFolderUri
+        if (folder != null) loadRecordingFolder(folder)
+        else refreshAudioLibrary()
     }
 
     private fun chooseRecordingFolder() {
@@ -451,20 +468,22 @@ private fun RecorderHome(
                     Text("Библиотека записей", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(8.dp))
                     Text("Поиск готовых аудиофайлов в папках звонков и Recordings, а также по названию файла. Это доступ к уже созданным файлам, а не запись телефонного разговора.")
+                    Button(onClick = onChooseRecordingFolder) {
+                        Text("Выбрать папку с записями")
+                    }
                     if (!audioPermissionGranted) {
                         Button(onClick = onRequestAudioPermission) {
-                            Text("Разрешить доступ к аудиозаписям")
+                            Text("Разрешить доступ к общей медиатеке")
                         }
-                    } else {
-                        Button(onClick = onRefreshAudioLibrary) {
-                            Text("Обновить библиотеку")
-                        }
-                        Text(audioLibraryStatus)
                     }
+                    Button(onClick = onRefreshAudioLibrary) {
+                        Text("Обновить выбранную папку")
+                    }
+                    Text(audioLibraryStatus)
                 }
             }
         }
-        if (audioPermissionGranted) {
+        if (audioEntries.isNotEmpty()) {
             items(audioEntries, key = { "audio_${it.id}" }) { entry ->
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
