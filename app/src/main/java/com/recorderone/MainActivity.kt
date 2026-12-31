@@ -308,7 +308,8 @@ class MainActivity : ComponentActivity() {
                 ?: throw IllegalStateException("Папка недоступна")
             fun scan(folder: DocumentFile, depth: Int) {
                 if (depth > 5 || found.size >= 300) return
-                folder.listFiles().forEach { file ->
+                val children = folder.listFiles().sortedByDescending { it.lastModified() }
+                children.forEach { file ->
                     if (found.size >= 300) return
                     if (file.isDirectory) {
                         scan(file, depth + 1)
@@ -316,10 +317,11 @@ class MainActivity : ComponentActivity() {
                         val name = file.name ?: "Аудиофайл"
                         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                         val audio = file.type?.startsWith("audio/") == true ||
-                            ext in setOf("m4a", "mp3", "aac", "amr", "wav", "ogg", "3gp", "opus", "flac")
+                            ext in setOf("m4a", "mp3", "aac", "amr", "wav", "ogg", "3gp", "opus", "flac", "3gpp", "mp4")
                         if (audio) {
-                            val modified = if (file.lastModified() > 0)
-                                SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(file.lastModified()))
+                            val modifiedAt = file.lastModified()
+                            val modified = if (modifiedAt > 0)
+                                SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(modifiedAt))
                                 else "Дата неизвестна"
                             val details = "$modified · ${file.parentFile?.name ?: "Выбранная папка"}"
                             found.add(AudioEntry(file.uri.toString().hashCode().toLong(), name, details, file.uri))
@@ -485,7 +487,7 @@ private fun RecorderHome(
                 Column(Modifier.padding(16.dp)) {
                     Text("Библиотека записей", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(8.dp))
-                    Text("Поиск готовых аудиофайлов в папках звонков и Recordings, а также по названию файла. Это доступ к уже созданным файлам, а не запись телефонного разговора.")
+                    Text("Просмотр готовых аудиофайлов из общей медиатеки или выбранной папки. Новые и недавно изменённые файлы показываются первыми. Это доступ к уже созданным файлам, а не запись телефонного разговора.")
                     Text("Выбранная папка: $recordingFolderName")
                     Button(onClick = onChooseRecordingFolder) {
                         Text("Выбрать папку с записями")
@@ -495,7 +497,7 @@ private fun RecorderHome(
                             Text("Сбросить папку и показать все аудио")
                         }
                     }
-                    if (!audioPermissionGranted) {
+                    if (!audioPermissionGranted && recordingFolderName == "Папка не выбрана") {
                         Button(onClick = onRequestAudioPermission) {
                             Text("Разрешить доступ к общей медиатеке")
                         }
