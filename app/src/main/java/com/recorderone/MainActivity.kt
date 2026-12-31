@@ -466,6 +466,7 @@ class MainActivity : ComponentActivity() {
                 .commit()
             if (!saved) throw IllegalStateException("Не удалось записать журнал в память приложения")
             refreshCallHistory()
+            backupFolderUri?.let { writeAutomaticBackup(it) }
             backupStatus = "Журнал восстановлен. Записей: ${history.length()}."
         } catch (e: Exception) {
             backupStatus = "Ошибка восстановления: ${e.message ?: e.javaClass.simpleName}"
@@ -503,6 +504,13 @@ class MainActivity : ComponentActivity() {
             }
         } catch (_: Exception) { }
         callHistory = result
+        val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
+        val autoStatus = prefs.getString("auto_backup_status", null)
+        if (!autoStatus.isNullOrBlank()) {
+            backupStatus = autoStatus
+        } else if (prefs.getString("backup_tree_uri", null) != null) {
+            backupStatus = "Автокопирование настроено. Копия обновляется после изменений журнала."
+        }
     }
 
     @Suppress("DEPRECATION")
