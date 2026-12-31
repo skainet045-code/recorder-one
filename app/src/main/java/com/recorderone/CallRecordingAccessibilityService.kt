@@ -53,6 +53,7 @@ class CallRecordingAccessibilityService : AccessibilityService() {
                 }
                 modernCallback = callback
                 telephony.registerTelephonyCallback(mainExecutor, callback)
+                handleCallState(telephony.callState)
             } else {
                 @Suppress("DEPRECATION")
                 val listener = object : PhoneStateListener() {
@@ -63,6 +64,7 @@ class CallRecordingAccessibilityService : AccessibilityService() {
                 legacyListener = listener
                 @Suppress("DEPRECATION")
                 telephony.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+                handleCallState(telephony.callState)
             }
             getSharedPreferences("recorder_one", MODE_PRIVATE).edit()
                 .putString("recording_engine_status", "Служба записи включена; ожидает звонка")
@@ -106,6 +108,7 @@ class CallRecordingAccessibilityService : AccessibilityService() {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val displayName = "Call_${stamp}.m4a"
             val mediaRecorder = createRecorder()
+            recorder = mediaRecorder
             if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
@@ -133,7 +136,6 @@ class CallRecordingAccessibilityService : AccessibilityService() {
             mediaRecorder.setAudioEncodingBitRate(128000)
             mediaRecorder.prepare()
             mediaRecorder.start()
-            recorder = mediaRecorder
             saveStatus("Идёт запись с микрофона: $displayName")
         } catch (e: Exception) {
             try { recorder?.release() } catch (_: Exception) { }
