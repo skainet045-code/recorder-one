@@ -9,6 +9,7 @@ import android.provider.ContactsContract
 import android.telephony.TelephonyManager
 import org.json.JSONArray
 import org.json.JSONObject
+import androidx.documentfile.provider.DocumentFile
 
 class PhoneStateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -206,5 +207,37 @@ internal object CallHistoryStore {
             limited.put(ordered.get(i))
         }
         prefs.edit().putString("call_history", limited.toString()).apply()
+        writeAutomaticBackup(context, limited)
+    }
+
+    private fun writeAutomaticBackup(context: Context, history: JSONArray) {
+        val prefs = context.getSharedPreferences("recorder_one", Context.MODE_PRIVATE)
+        val savedTree = prefs.getString("backup_tree_uri", null) ?: return
+        try {
+            val treeUri = Uri.parse(savedTree)
+            val folder = DocumentFile.fromTreeUri(context, treeUri)
+                ?: throw IllegalStateException("Папка автокопии недоступна")
+            var file = folder.findFile("recorder-one-auto-backup.json")
+            if (file == null) file = folder.createFile("application/json", "recorder-one-auto-backup.json")
+            val target = file ?: throw IllegalStateException("Не удалось создать файл")
+            val backup = JSONObject().apply {
+                put("format", "recorder-one-call-history")
+                put("version", 1)
+                put("exportedAt", System.currentTimeMillis())
+                put("callHistory", history)
+            }
+            context.contentResolver.openOutputStream(target.uri, "wt")?.use { output ->
+                output.write(backup.toString(2).toByteArray(Charsets.UTF_8))
+                output.flush()
+            } ?: throw IllegalStateException("Не удалось записать файл")
+            prefs.edit()
+                .putLong("auto_backup_last_saved", System.currentTimeMillis())
+                .putString("auto_backup_status", "Автокопия обновлена")
+                .apply()
+        } catch (e: Exception) {
+            prefs.edit()
+                .putString("auto_backup_status", "Ошибка автокопии: ${e.message ?: e.javaClass.simpleName}")
+                .apply()
+        }
     }
 }
