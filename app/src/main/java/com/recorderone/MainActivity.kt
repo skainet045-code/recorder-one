@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
     private var callHistory by mutableStateOf(emptyList<CallEntry>())
     private var audioPermissionGranted by mutableStateOf(false)
     private var audioEntries by mutableStateOf(emptyList<AudioEntry>())
+    private var audioLibraryStatus by mutableStateOf("Библиотека ещё не проверялась")
     private lateinit var telephonyManager: TelephonyManager
 
     private val phoneStateListener = object : PhoneStateListener() {
@@ -118,6 +119,7 @@ class MainActivity : ComponentActivity() {
                         callHistory = callHistory,
                         audioPermissionGranted = audioPermissionGranted,
                         audioEntries = audioEntries,
+                        audioLibraryStatus = audioLibraryStatus,
                         onEnableCallScreeningRole = { requestCallScreeningRole() },
                         onRequestPhonePermission = {
                             phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
@@ -174,47 +176,44 @@ class MainActivity : ComponentActivity() {
     private fun refreshAudioLibrary() {
         if (!hasPermission(audioReadPermission())) {
             audioEntries = emptyList()
+            audioLibraryStatus = "Нет разрешения на чтение аудиофайлов."
             return
         }
+        audioLibraryStatus = "Идёт поиск аудиофайлов…"
         val found = mutableListOf<AudioEntry>()
-        val projection = arrayOf(
+        val projection = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.DATE_ADDED
         )
-        val selection = if (Build.VERSION.SDK_INT >= 29) {
-            "(${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR " +
-                "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR " +
-                "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR " +
-                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR " +
-                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR " +
-                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?)"
-        } else {
-            "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR " +
-                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR " +
-                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?"
-        }
-        val selectionArgs = if (Build.VERSION.SDK_INT >= 29) {
-            arrayOf("%Call%", "%Recordings%", "%Звон%", "%call%", "%recording%", "%звон%")
-        } else {
-            arrayOf("%call%", "%recording%", "%звон%")
+        if (Build.VERSION.SDK_INT >= 29) {
+            projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
         }
         try {
             contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
+                projection.toTypedArray(),
+                null,
+                null,
                 "${MediaStore.Audio.Media.DATE_ADDED} DESC"
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
                 val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+                val pathCol = if (Build.VERSION.SDK_INT >= 29)
+                    cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH) else -1
                 while (cursor.moveToNext()) {
-                    val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: "Аудиозапись"
+                    val path = if (pathCol >= 0) cursor.getString(pathCol) ?: "" else ""
+                    val searchable = (name + " " + path).lowercase(Locale.ROOT)
+                    val likelyRecording = listOf(
+                        "call", "record", "recording", "звон", "телефон",
+                        "вызов", "разговор", "phone", "voice"
+                    ).any { searchable.contains(it) }
+                    if (!likelyRecording) continue
+                    val id = cursor.getLong(idCol)
                     val durationMs = cursor.getLong(durationCol)
                     val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
                         .format(Date(cursor.getLong(dateCol) * 1000L))
@@ -223,9 +222,21 @@ class MainActivity : ComponentActivity() {
                     val uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id.toString())
                     found.add(AudioEntry(id, name, "$date · $length", uri))
                 }
+            } ?: run {
+                audioEntries = emptyList()
+                audioLibraryStatus = "Android не вернул список аудиофайлов. Проверьте разрешение и повторите поиск."
+                return
             }
-        } catch (_: Exception) { }
-        audioEntries = found
+            audioEntries = found
+            audioLibraryStatus = if (found.isEmpty()) {
+                "Проверка завершена: аудиофайлы найдены не были по именам или папкам записей. Это не подтверждает отсутствие файлов в других местах."
+            } else {
+                "Найдено подходящих аудиофайлов: ${found.size}."
+            }
+        } catch (e: Exception) {
+            audioEntries = emptyList()
+            audioLibraryStatus = "Ошибка поиска аудио: ${e.javaClass.simpleName}: ${e.message ?: "без подробностей"}"
+        }
     }
 
     private fun playAudio(entry: AudioEntry) {
@@ -300,6 +311,7 @@ private fun RecorderHome(
     callHistory: List<CallEntry>,
     audioPermissionGranted: Boolean,
     audioEntries: List<AudioEntry>,
+    audioLibraryStatus: String,
     onEnableCallScreeningRole: () -> Unit,
     onRequestPhonePermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
@@ -380,9 +392,7 @@ private fun RecorderHome(
                         Button(onClick = onRefreshAudioLibrary) {
                             Text("Обновить библиотеку")
                         }
-                        if (audioEntries.isEmpty()) {
-                            Text("Подходящие аудиозаписи пока не найдены.")
-                        }
+                        Text(audioLibraryStatus)
                     }
                 }
             }
