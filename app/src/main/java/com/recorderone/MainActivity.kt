@@ -64,6 +64,8 @@ class MainActivity : ComponentActivity() {
     private var recordingFolderUri by mutableStateOf<Uri?>(null)
     private var recordingFolderName by mutableStateOf("Папка не выбрана")
     private var backupStatus by mutableStateOf("Резервная копия журнала ещё не создавалась")
+    private var backupFolderUri by mutableStateOf<Uri?>(null)
+    private var backupFolderName by mutableStateOf("Папка автокопии не выбрана")
     private lateinit var telephonyManager: TelephonyManager
 
     private val phoneStateListener = object : PhoneStateListener() {
@@ -104,6 +106,30 @@ class MainActivity : ComponentActivity() {
             if (uri != null) importCallHistoryBackup(uri)
         }
 
+    private val backupFolderLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                val treeUri = result.data?.data
+                if (treeUri != null) {
+                    try {
+                        val flags = result.data?.flags ?: 0
+                        contentResolver.takePersistableUriPermission(
+                            treeUri,
+                            flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        )
+                        backupFolderUri = treeUri
+                        backupFolderName = DocumentFile.fromTreeUri(this, treeUri)?.name ?: "Выбранная папка"
+                        getSharedPreferences("recorder_one", MODE_PRIVATE).edit()
+                            .putString("backup_tree_uri", treeUri.toString()).apply()
+                        writeAutomaticBackup(treeUri)
+                        backupStatus = "Автокопирование включено. Последняя копия сохранена."
+                    } catch (e: Exception) {
+                        backupStatus = "Не удалось выбрать папку: ${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+            }
+        }
+
     private val recordingFolderLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK) {
@@ -142,6 +168,16 @@ class MainActivity : ComponentActivity() {
         refreshCallHistory()
         if (audioPermissionGranted) refreshAudioLibrary()
         getSharedPreferences("recorder_one", MODE_PRIVATE)
+            .getString("backup_tree_uri", null)?.let { savedUri ->
+                try {
+                    backupFolderUri = Uri.parse(savedUri)
+                    backupFolderName = DocumentFile.fromTreeUri(this, backupFolderUri!!)?.name ?: "Выбранная папка"
+                    writeAutomaticBackup(backupFolderUri!!)
+                } catch (_: Exception) {
+                    backupStatus = "Папка автокопии недоступна. Выберите её заново."
+                }
+            }
+        getSharedPreferences("recorder_one", MODE_PRIVATE)
             .getString("recordings_tree_uri", null)?.let { savedUri ->
                 try {
                     recordingFolderUri = Uri.parse(savedUri)
@@ -169,6 +205,8 @@ class MainActivity : ComponentActivity() {
                         audioLibraryStatus = audioLibraryStatus,
                         recordingFolderName = recordingFolderName,
                         backupStatus = backupStatus,
+                        backupFolderName = backupFolderName,
+                        onChooseBackupFolder = { chooseBackupFolder() },
                         onExportBackup = { exportBackupLauncher.launch("recorder-one-call-history-backup.json") },
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/*")) },
                         onEnableCallScreeningRole = { requestCallScreeningRole() },
@@ -365,6 +403,34 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) { }
     }
 
+    private fun chooseBackupFolder() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        backupFolderLauncher.launch(intent)
+    }
+
+    private fun writeAutomaticBackup(treeUri: Uri) {
+        val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
+        val history = JSONArray(prefs.getString("call_history", "[]") ?: "[]")
+        val backup = JSONObject().apply {
+            put("format", "recorder-one-call-history")
+            put("version", 1)
+            put("exportedAt", System.currentTimeMillis())
+            put("callHistory", history)
+        }
+        val folder = DocumentFile.fromTreeUri(this, treeUri)
+            ?: throw IllegalStateException("Папка недоступна")
+        var file = folder.findFile("recorder-one-auto-backup.json")
+        if (file == null) file = folder.createFile("application/json", "recorder-one-auto-backup.json")
+        val target = file ?: throw IllegalStateException("Не удалось создать файл автокопии")
+        contentResolver.openOutputStream(target.uri, "wt")?.use { output ->
+            output.write(backup.toString(2).toByteArray(Charsets.UTF_8))
+            output.flush()
+        } ?: throw IllegalStateException("Не удалось записать автокопию")
+        prefs.edit().putLong("auto_backup_last_saved", System.currentTimeMillis()).apply()
+    }
+
     private fun exportCallHistoryBackup(uri: Uri) {
         try {
             val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
@@ -471,6 +537,8 @@ private fun RecorderHome(
     audioLibraryStatus: String,
     recordingFolderName: String,
     backupStatus: String,
+    backupFolderName: String,
+    onChooseBackupFolder: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onEnableCallScreeningRole: () -> Unit,
@@ -534,7 +602,10 @@ private fun RecorderHome(
                 Column(Modifier.padding(16.dp)) {
                     Text("Резервная копия журнала", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(8.dp))
-                    Text("Сохраните журнал звонков в файл JSON, чтобы перенести его в другую установку RECORDER ONE. Восстановление заменяет текущий журнал.")
+                    Text("Выберите отдельную папку для автоматической копии. После каждого изменения журнала RECORDER ONE будет обновлять в ней один JSON-файл.")
+                    Text("Папка автокопии: $backupFolderName")
+                    Button(onClick = onChooseBackupFolder) { Text("Выбрать папку для автокопии") }
+                    Text("Ручное сохранение и восстановление:")
                     Button(onClick = onExportBackup) { Text("Сохранить копию журнала") }
                     Button(onClick = onImportBackup) { Text("Восстановить журнал из файла") }
                     Text(backupStatus)
