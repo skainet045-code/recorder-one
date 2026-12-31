@@ -100,10 +100,15 @@ class PhoneStateReceiver : BroadcastReceiver() {
                     val incomingAnswered = direction == "INCOMING" &&
                         prefs.getBoolean("pending_answered", false)
                     val connectedAt = prefs.getLong("pending_connected_at", 0L)
-                    val duration = if (incomingAnswered && connectedAt > 0L && now >= connectedAt) {
-                        (now - connectedAt) / 1000L
-                    } else {
-                        0L
+                    // For outgoing calls Android does not expose the exact answer time
+                    // without restricted call-log access. Store elapsed call time (dialing
+                    // plus any conversation) and label it as approximate in the UI.
+                    val duration = when {
+                        incomingAnswered && connectedAt > 0L && now >= connectedAt ->
+                            (now - connectedAt) / 1000L
+                        direction == "OUTGOING" && now >= started ->
+                            (now - started) / 1000L
+                        else -> 0L
                     }
                     val number = prefs.getString("pending_number", "") ?: ""
                     val savedName = prefs.getString("pending_name", "") ?: ""
