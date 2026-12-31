@@ -158,11 +158,12 @@ class MainActivity : ComponentActivity() {
                 val duration = item.optLong("durationSeconds")
                 val type = item.optString("type", "Звонок")
                 val durationText = if (duration > 0L) {
-                    "%d:%02d".format(duration / 60, duration % 60)
+                    val formatted = "%d:%02d".format(duration / 60, duration % 60)
+                    if (type == "Исходящий") "время вызова ~$formatted" else "разговор $formatted"
                 } else {
                     when (type) {
                         "Пропущен" -> "без разговора"
-                        "Исходящий" -> "длительность не определена"
+                        "Исходящий" -> "время вызова не определено"
                         "Входящий · звонит", "Исходящий · вызов" -> "ожидает завершения"
                         else -> "длительность не определена"
                     }
