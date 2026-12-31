@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,6 +63,7 @@ class MainActivity : ComponentActivity() {
     private var audioLibraryStatus by mutableStateOf("Библиотека ещё не проверялась")
     private var recordingFolderUri by mutableStateOf<Uri?>(null)
     private var recordingFolderName by mutableStateOf("Папка не выбрана")
+    private var backupStatus by mutableStateOf("Резервная копия журнала ещё не создавалась")
     private lateinit var telephonyManager: TelephonyManager
 
     private val phoneStateListener = object : PhoneStateListener() {
@@ -90,6 +92,16 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             audioPermissionGranted = granted
             if (granted) refreshAudioLibrary()
+        }
+
+    private val exportBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri != null) exportCallHistoryBackup(uri)
+        }
+
+    private val importBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) importCallHistoryBackup(uri)
         }
 
     private val recordingFolderLauncher =
@@ -156,6 +168,9 @@ class MainActivity : ComponentActivity() {
                         audioEntries = audioEntries,
                         audioLibraryStatus = audioLibraryStatus,
                         recordingFolderName = recordingFolderName,
+                        backupStatus = backupStatus,
+                        onExportBackup = { exportBackupLauncher.launch("recorder-one-call-history-backup.json") },
+                        onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/*")) },
                         onEnableCallScreeningRole = { requestCallScreeningRole() },
                         onRequestPhonePermission = {
                             phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
@@ -350,6 +365,47 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) { }
     }
 
+    private fun exportCallHistoryBackup(uri: Uri) {
+        try {
+            val prefs = getSharedPreferences("recorder_one", MODE_PRIVATE)
+            val history = JSONArray(prefs.getString("call_history", "[]") ?: "[]")
+            val backup = JSONObject().apply {
+                put("format", "recorder-one-call-history")
+                put("version", 1)
+                put("exportedAt", System.currentTimeMillis())
+                put("callHistory", history)
+            }
+            contentResolver.openOutputStream(uri)?.use { output ->
+                output.write(backup.toString(2).toByteArray(Charsets.UTF_8))
+                output.flush()
+            } ?: throw IllegalStateException("Не удалось создать файл")
+            backupStatus = "Резервная копия журнала сохранена. Записей: ${history.length()}."
+        } catch (e: Exception) {
+            backupStatus = "Ошибка сохранения копии: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun importCallHistoryBackup(uri: Uri) {
+        try {
+            val json = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: throw IllegalStateException("Не удалось прочитать файл")
+            val backup = JSONObject(json)
+            if (backup.optString("format") != "recorder-one-call-history" || backup.optInt("version") != 1) {
+                throw IllegalArgumentException("Формат резервной копии не поддерживается")
+            }
+            val history = backup.optJSONArray("callHistory")
+                ?: throw IllegalArgumentException("В файле нет журнала звонков")
+            val saved = getSharedPreferences("recorder_one", MODE_PRIVATE).edit()
+                .putString("call_history", history.toString())
+                .commit()
+            if (!saved) throw IllegalStateException("Не удалось записать журнал в память приложения")
+            refreshCallHistory()
+            backupStatus = "Журнал восстановлен. Записей: ${history.length()}."
+        } catch (e: Exception) {
+            backupStatus = "Ошибка восстановления: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
     private fun refreshCallHistory() {
         val raw = getSharedPreferences("recorder_one", MODE_PRIVATE)
             .getString("call_history", "[]") ?: "[]"
@@ -414,6 +470,9 @@ private fun RecorderHome(
     audioEntries: List<AudioEntry>,
     audioLibraryStatus: String,
     recordingFolderName: String,
+    backupStatus: String,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onEnableCallScreeningRole: () -> Unit,
     onRequestPhonePermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
@@ -467,6 +526,18 @@ private fun RecorderHome(
                     } else {
                         Text("Доступ к контактам предоставлен.")
                     }
+                }
+            }
+        }
+        item {
+            Card {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Резервная копия журнала", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Сохраните журнал звонков в файл JSON, чтобы перенести его в другую установку RECORDER ONE. Восстановление заменяет текущий журнал.")
+                    Button(onClick = onExportBackup) { Text("Сохранить копию журнала") }
+                    Button(onClick = onImportBackup) { Text("Восстановить журнал из файла") }
+                    Text(backupStatus)
                 }
             }
         }
