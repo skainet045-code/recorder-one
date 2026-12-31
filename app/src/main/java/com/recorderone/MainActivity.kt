@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Build
 import android.content.Intent
+import android.provider.Settings
 import android.net.Uri
 import android.provider.MediaStore
 import android.app.role.RoleManager
@@ -59,6 +60,7 @@ class MainActivity : ComponentActivity() {
     private var callStatus by mutableStateOf("Ожидание телефонного события")
     private var callHistory by mutableStateOf(emptyList<CallEntry>())
     private var audioPermissionGranted by mutableStateOf(false)
+    private var microphonePermissionGranted by mutableStateOf(false)
     private var audioEntries by mutableStateOf(emptyList<AudioEntry>())
     private var audioLibraryStatus by mutableStateOf("Библиотека ещё не проверялась")
     private var recordingFolderUri by mutableStateOf<Uri?>(null)
@@ -88,6 +90,14 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             permissionGranted = granted
             if (granted) startCallStateMonitoring()
+        }
+
+    private val microphonePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            microphonePermissionGranted = granted
+            if (granted) {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
         }
 
     private val audioPermissionLauncher =
@@ -164,6 +174,7 @@ class MainActivity : ComponentActivity() {
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
         audioPermissionGranted = hasPermission(audioReadPermission())
+        microphonePermissionGranted = hasPermission(Manifest.permission.RECORD_AUDIO)
         updateCallScreeningRoleState()
         refreshCallHistory()
         if (audioPermissionGranted) refreshAudioLibrary()
@@ -201,6 +212,8 @@ class MainActivity : ComponentActivity() {
                         callStatus = callStatus,
                         callHistory = callHistory,
                         audioPermissionGranted = audioPermissionGranted,
+                        microphonePermissionGranted = microphonePermissionGranted,
+                        onEnableAutomaticRecording = { enableAutomaticRecording() },
                         audioEntries = audioEntries,
                         audioLibraryStatus = audioLibraryStatus,
                         recordingFolderName = recordingFolderName,
@@ -254,11 +267,20 @@ class MainActivity : ComponentActivity() {
         permissionGranted = hasPermission(Manifest.permission.READ_PHONE_STATE)
         contactsPermissionGranted = hasPermission(Manifest.permission.READ_CONTACTS)
         audioPermissionGranted = hasPermission(audioReadPermission())
+        microphonePermissionGranted = hasPermission(Manifest.permission.RECORD_AUDIO)
         updateCallScreeningRoleState()
         refreshCallHistory()
         if (recordingFolderUri != null) refreshAudioLibraryOrFolder()
         else if (audioPermissionGranted) refreshAudioLibrary()
         if (permissionGranted) startCallStateMonitoring()
+    }
+
+    private fun enableAutomaticRecording() {
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            microphonePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
     }
 
     private fun audioReadPermission(): String =
@@ -541,6 +563,8 @@ private fun RecorderHome(
     callStatus: String,
     callHistory: List<CallEntry>,
     audioPermissionGranted: Boolean,
+    microphonePermissionGranted: Boolean,
+    onEnableAutomaticRecording: () -> Unit,
     audioEntries: List<AudioEntry>,
     audioLibraryStatus: String,
     recordingFolderName: String,
@@ -602,6 +626,18 @@ private fun RecorderHome(
                     } else {
                         Text("Доступ к контактам предоставлен.")
                     }
+                }
+            }
+        }
+        item {
+            Card {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Автоматическая запись звонков — эксперимент", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text("RECORDER ONE будет включать запись микрофона при активном телефонном разговоре и сохранять файл в Music/Recorder One. Это не прямой доступ к звуку телефонной линии: голос собеседника может быть тихим или не попасть в файл, особенно при использовании гарнитуры.")
+                    Text(if (microphonePermissionGranted) "Разрешение на микрофон предоставлено." else "Нужно разрешить доступ к микрофону.")
+                    Button(onClick = onEnableAutomaticRecording) { Text(if (microphonePermissionGranted) "Включить службу записи" else "Разрешить микрофон и настроить запись") }
+                    Text("После открытия настроек Android включи службу «RECORDER ONE — автоматическая запись». Содержимое экрана служба не читает.")
                 }
             }
         }
