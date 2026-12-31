@@ -1,5 +1,9 @@
 name: Build Android APK
 
+concurrency:
+  group: recorder-one-android-build
+  cancel-in-progress: false
+
 on:
   workflow_dispatch:
   push:
@@ -31,6 +35,8 @@ jobs:
           if [ ! -f ~/.android/debug.keystore ]; then
             keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
+      - name: Verify signing key fingerprint
+        run: keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256|SHA1"
       - name: Build debug APK
         run: gradle assembleDebug
       - name: Save stable debug signing key
