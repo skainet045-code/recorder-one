@@ -109,6 +109,8 @@ class CallRecordingAccessibilityService : AccessibilityService() {
             val displayName = "Call_${stamp}.m4a"
             val mediaRecorder = createRecorder()
             recorder = mediaRecorder
+            mediaRecorder.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
@@ -129,8 +131,6 @@ class CallRecordingAccessibilityService : AccessibilityService() {
                 outputFile = file
                 mediaRecorder.setOutputFile(file.absolutePath)
             }
-            mediaRecorder.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-            mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             mediaRecorder.setAudioSamplingRate(44100)
             mediaRecorder.setAudioEncodingBitRate(128000)
