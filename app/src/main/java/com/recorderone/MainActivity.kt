@@ -198,7 +198,8 @@ class MainActivity : ComponentActivity() {
         audioPermissionGranted = hasPermission(audioReadPermission())
         updateCallScreeningRoleState()
         refreshCallHistory()
-        if (audioPermissionGranted) refreshAudioLibrary()
+        if (recordingFolderUri != null) refreshAudioLibraryOrFolder()
+        else if (audioPermissionGranted) refreshAudioLibrary()
         if (permissionGranted) startCallStateMonitoring()
     }
 
