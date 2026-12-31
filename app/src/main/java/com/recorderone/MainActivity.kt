@@ -382,7 +382,8 @@ private fun RecorderHome(
     onRequestPhonePermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
     onRequestAudioPermission: () -> Unit,
-    onRefreshAudioLibrary: () -> Unit,\n    onChooseRecordingFolder: () -> Unit,
+    onRefreshAudioLibrary: () -> Unit,
+    onChooseRecordingFolder: () -> Unit,
     onPlayAudio: (AudioEntry) -> Unit
 ) {
     LazyColumn(
